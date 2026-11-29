@@ -102,24 +102,24 @@
     "overall": {},
     "workflows": []
   },
-  "observed_at": "2026-11-29T09:02:48Z",
-  "published_at": "2026-11-29T09:02:54Z",
+  "observed_at": "2026-11-29T09:13:41Z",
+  "published_at": "2026-11-29T09:13:47Z",
   "queue": {
-    "fresh": 44,
-    "ghosts": 0,
+    "fresh": null,
+    "ghosts": null,
     "in_progress_runs": null,
-    "ok": true,
-    "oldest_fresh_wait_minutes": 79,
-    "partial": false,
+    "ok": false,
+    "oldest_fresh_wait_minutes": null,
+    "partial": true,
     "repos": [
       {
-        "fresh": 44,
-        "ghosts": 0,
+        "fresh": null,
+        "ghosts": null,
         "repo": "repo-1"
       },
       {
-        "fresh": 0,
-        "ghosts": 0,
+        "fresh": null,
+        "ghosts": null,
         "repo": "repo-2"
       }
     ],
@@ -132,10 +132,10 @@
     "configured_slots": null,
     "cycling_slots": null,
     "down_slots": null,
-    "explanation": "44 fresh queued / 0 inert ghosts.",
-    "fresh_queued_runs": 44,
+    "explanation": "queue partial.",
+    "fresh_queued_runs": null,
     "idle_slots": null,
-    "inert_ghosts": 0,
+    "inert_ghosts": null,
     "parked_slots": null
   },
   "schema_version": 1,
