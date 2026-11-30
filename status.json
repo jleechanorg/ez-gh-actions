@@ -16,9 +16,9 @@
       "fleet": {
         "configured": 20,
         "cycling": 0,
-        "down": 1,
+        "down": 0,
         "executing": 2,
-        "idle": 17,
+        "idle": 18,
         "reserved": 20
       },
       "parked": false,
@@ -83,15 +83,15 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 0.3,
+          "elapsed_minutes": null,
           "phase_badge": null,
           "slot": 8,
           "slot_id": "linux-8",
-          "state": "EXECUTING",
+          "state": "IDLE",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 0.3,
+          "elapsed_minutes": 0.1,
           "phase_badge": "git fetch",
           "slot": 9,
           "slot_id": "linux-9",
@@ -99,11 +99,11 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
-          "phase_badge": null,
+          "elapsed_minutes": 5.0,
+          "phase_badge": "git index-pack",
           "slot": 10,
           "slot_id": "linux-10",
-          "state": "IDLE",
+          "state": "EXECUTING",
           "workflow_category": null
         },
         {
@@ -167,7 +167,7 @@
           "phase_badge": null,
           "slot": 18,
           "slot_id": "linux-18",
-          "state": "DOWN",
+          "state": "IDLE",
           "workflow_category": null
         },
         {
@@ -263,8 +263,8 @@
     "overall": {},
     "workflows": []
   },
-  "observed_at": "2026-11-30T08:07:55Z",
-  "published_at": "2026-11-30T08:08:27Z",
+  "observed_at": "2026-11-30T08:18:35Z",
+  "published_at": "2026-11-30T08:18:37Z",
   "queue": {
     "fresh": null,
     "ghosts": null,
@@ -292,10 +292,10 @@
     "available_pools": 1,
     "configured_slots": 20,
     "cycling_slots": 0,
-    "down_slots": 1,
-    "explanation": "2 local runner slots actively executing; 1 down; queue partial.",
+    "down_slots": 0,
+    "explanation": "2 local runner slots actively executing; queue partial.",
     "fresh_queued_runs": null,
-    "idle_slots": 17,
+    "idle_slots": 18,
     "inert_ghosts": null,
     "parked_slots": 0
   },
