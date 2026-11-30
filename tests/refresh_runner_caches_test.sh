@@ -36,6 +36,44 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
 
+check_mirror_checkout() (
+  set -e
+  export GIT_ALLOW_PROTOCOL=file
+  local root="${WORK}/checkout" remote=https://github.com/jleechanorg/cache-fixture.git
+  local mirror="${WORK}/checkout/mirrors/active/jleechanorg__cache-fixture"
+  local seed expected lane borrower
+  mkdir -p "$(dirname "${mirror}")"
+  /usr/bin/git init -q -b main "${root}/source"
+  /usr/bin/git -C "${root}/source" -c user.name=fixture -c user.email=fixture@localhost commit -q --allow-empty -m seed
+  seed="$(/usr/bin/git -C "${root}/source" rev-parse HEAD)"
+  /usr/bin/git clone -q --bare --no-hardlinks "${root}/source" "${mirror}"
+  printf '%s\n' "${seed}" > "${mirror}/SEED_SHA"
+  /usr/bin/git -C "${root}/source" -c user.name=fixture -c user.email=fixture@localhost commit -q --allow-empty -m advance
+  expected="$(/usr/bin/git -C "${root}/source" rev-parse HEAD)"
+
+  for lane in healthy corrupt; do
+    if [ "${lane}" = corrupt ]; then
+      printf '%040d\n' 999 > "${mirror}/refs/heads/missing"
+    fi
+    borrower="${root}/${lane}"
+    /usr/bin/git init -q -b main "${borrower}"
+    /usr/bin/git -C "${borrower}" remote add origin "${remote}"
+    /usr/bin/git -C "${borrower}" config "url.file://${root}/source.insteadOf" "${remote}"
+    EZGHA_GIT_MIRRORS="${root}/mirrors" bash "${REPO_ROOT}/docker/git-mirror-wrapper.sh" \
+      -C "${borrower}" fetch --depth=1 origin refs/heads/main:refs/remotes/origin/main
+    test "$(/usr/bin/git -C "${borrower}" rev-parse refs/remotes/origin/main)" = "${expected}"
+    if [ "${lane}" = healthy ]; then
+      test -s "${borrower}/.git/objects/info/alternates"
+    else
+      test ! -e "${borrower}/.git/objects/info/alternates"
+      test ! -e "${borrower}/.git/ezgha-hydrated"
+    fi
+    pass "${lane} mirror fetch preserves checkout and alternate state"
+  done
+)
+
+check_mirror_checkout
+
 [ -x "${REFRESH_SCRIPT}" ] || fail "missing executable ${REFRESH_SCRIPT}"
 [ -x "${VERIFY_SCRIPT}" ] || fail "missing executable ${VERIFY_SCRIPT}"
 
