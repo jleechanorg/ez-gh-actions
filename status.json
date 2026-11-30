@@ -99,7 +99,7 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 1.7,
+          "elapsed_minutes": 11.8,
           "phase_badge": null,
           "slot": 10,
           "slot_id": "linux-10",
@@ -263,8 +263,8 @@
     "overall": {},
     "workflows": []
   },
-  "observed_at": "2026-11-30T21:49:44Z",
-  "published_at": "2026-11-30T21:49:45Z",
+  "observed_at": "2026-11-30T21:59:52Z",
+  "published_at": "2026-11-30T21:59:53Z",
   "queue": {
     "fresh": null,
     "ghosts": null,
