@@ -17,8 +17,8 @@
         "configured": 20,
         "cycling": 0,
         "down": 0,
-        "executing": 4,
-        "idle": 16,
+        "executing": 2,
+        "idle": 18,
         "reserved": 20
       },
       "parked": false,
@@ -43,11 +43,11 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 16.5,
-          "phase_badge": "jest",
+          "elapsed_minutes": null,
+          "phase_badge": null,
           "slot": 3,
           "slot_id": "linux-3",
-          "state": "EXECUTING",
+          "state": "IDLE",
           "workflow_category": null
         },
         {
@@ -67,19 +67,19 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 21.6,
+          "elapsed_minutes": null,
           "phase_badge": null,
           "slot": 6,
           "slot_id": "linux-6",
-          "state": "EXECUTING",
+          "state": "IDLE",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 16.5,
-          "phase_badge": "jest",
+          "elapsed_minutes": null,
+          "phase_badge": null,
           "slot": 7,
           "slot_id": "linux-7",
-          "state": "EXECUTING",
+          "state": "IDLE",
           "workflow_category": null
         },
         {
@@ -99,11 +99,11 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
+          "elapsed_minutes": 8.0,
           "phase_badge": null,
           "slot": 10,
           "slot_id": "linux-10",
-          "state": "IDLE",
+          "state": "EXECUTING",
           "workflow_category": null
         },
         {
@@ -123,8 +123,8 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 16.5,
-          "phase_badge": "jest",
+          "elapsed_minutes": 0.6,
+          "phase_badge": "gcloud",
           "slot": 13,
           "slot_id": "linux-13",
           "state": "EXECUTING",
@@ -263,8 +263,8 @@
     "overall": {},
     "workflows": []
   },
-  "observed_at": "2026-11-30T10:45:03Z",
-  "published_at": "2026-11-30T10:45:05Z",
+  "observed_at": "2026-11-30T10:55:15Z",
+  "published_at": "2026-11-30T10:55:17Z",
   "queue": {
     "fresh": null,
     "ghosts": null,
@@ -287,15 +287,15 @@
     "unverified_runs": 0
   },
   "reconciliation": {
-    "active_job_slots_occupied": 4,
+    "active_job_slots_occupied": 2,
     "active_workflow_runs": null,
     "available_pools": 1,
     "configured_slots": 20,
     "cycling_slots": 0,
     "down_slots": 0,
-    "explanation": "4 local runner slots actively executing; queue partial.",
+    "explanation": "2 local runner slots actively executing; queue partial.",
     "fresh_queued_runs": null,
-    "idle_slots": 16,
+    "idle_slots": 18,
     "inert_ghosts": null,
     "parked_slots": 0
   },
