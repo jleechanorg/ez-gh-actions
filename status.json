@@ -11,31 +11,31 @@
   "fleets": {
     "linux": {
       "disk": {
-        "status": "critical"
+        "status": "healthy"
       },
       "fleet": {
         "configured": 20,
-        "cycling": 4,
-        "down": 5,
-        "executing": 11,
-        "idle": 0,
-        "reserved": 11
+        "cycling": 0,
+        "down": 0,
+        "executing": 14,
+        "idle": 6,
+        "reserved": 19
       },
       "parked": false,
       "parked_reason": null,
       "parked_slots": 0,
-      "pause_reason": "disk_critical_with_down",
+      "pause_reason": null,
       "slots": [
         {
-          "elapsed_minutes": 11.0,
-          "phase_badge": null,
+          "elapsed_minutes": 1.9,
+          "phase_badge": "git index-pack",
           "slot": 1,
           "slot_id": "linux-1",
           "state": "EXECUTING",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 2.5,
+          "elapsed_minutes": 1.7,
           "phase_badge": null,
           "slot": 2,
           "slot_id": "linux-2",
@@ -43,119 +43,119 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
-          "phase_badge": "disk_critical_with_down",
+          "elapsed_minutes": 4.1,
+          "phase_badge": "pytest",
           "slot": 3,
           "slot_id": "linux-3",
-          "state": "DOWN",
+          "state": "EXECUTING",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 28.0,
-          "phase_badge": "gcloud",
+          "elapsed_minutes": 2.9,
+          "phase_badge": "pytest",
           "slot": 4,
           "slot_id": "linux-4",
           "state": "EXECUTING",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 9.7,
-          "phase_badge": "jest",
+          "elapsed_minutes": null,
+          "phase_badge": null,
           "slot": 5,
           "slot_id": "linux-5",
-          "state": "EXECUTING",
+          "state": "IDLE",
           "workflow_category": null
         },
         {
           "elapsed_minutes": null,
-          "phase_badge": "disk_critical_with_down",
+          "phase_badge": null,
           "slot": 6,
           "slot_id": "linux-6",
-          "state": "DOWN",
+          "state": "IDLE",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 2.5,
+          "elapsed_minutes": null,
           "phase_badge": null,
           "slot": 7,
           "slot_id": "linux-7",
+          "state": "IDLE",
+          "workflow_category": null
+        },
+        {
+          "elapsed_minutes": 5.3,
+          "phase_badge": null,
+          "slot": 8,
+          "slot_id": "linux-8",
           "state": "EXECUTING",
           "workflow_category": null
         },
         {
           "elapsed_minutes": null,
-          "phase_badge": "disk_critical_with_down",
-          "slot": 8,
-          "slot_id": "linux-8",
-          "state": "DOWN",
-          "workflow_category": null
-        },
-        {
-          "elapsed_minutes": 22.4,
           "phase_badge": null,
           "slot": 9,
           "slot_id": "linux-9",
+          "state": "IDLE",
+          "workflow_category": null
+        },
+        {
+          "elapsed_minutes": 9.8,
+          "phase_badge": "pytest",
+          "slot": 10,
+          "slot_id": "linux-10",
           "state": "EXECUTING",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
-          "phase_badge": "disk_critical_with_down",
-          "slot": 10,
-          "slot_id": "linux-10",
-          "state": "DOWN",
-          "workflow_category": null
-        },
-        {
-          "elapsed_minutes": 2.0,
-          "phase_badge": "pytest",
+          "elapsed_minutes": 1.0,
+          "phase_badge": null,
           "slot": 11,
           "slot_id": "linux-11",
           "state": "EXECUTING",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
-          "phase_badge": "respawning",
+          "elapsed_minutes": 2.6,
+          "phase_badge": "pytest",
           "slot": 12,
           "slot_id": "linux-12",
-          "state": "CYCLING",
+          "state": "EXECUTING",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 2.5,
-          "phase_badge": "pytest",
+          "elapsed_minutes": 1.7,
+          "phase_badge": null,
           "slot": 13,
           "slot_id": "linux-13",
           "state": "EXECUTING",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
-          "phase_badge": "respawning",
+          "elapsed_minutes": 1.6,
+          "phase_badge": "jest",
           "slot": 14,
           "slot_id": "linux-14",
-          "state": "CYCLING",
+          "state": "EXECUTING",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
-          "phase_badge": "respawning",
+          "elapsed_minutes": 2.6,
+          "phase_badge": "git index-pack",
           "slot": 15,
           "slot_id": "linux-15",
-          "state": "CYCLING",
+          "state": "EXECUTING",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
-          "phase_badge": "respawning",
+          "elapsed_minutes": 1.6,
+          "phase_badge": null,
           "slot": 16,
           "slot_id": "linux-16",
-          "state": "CYCLING",
+          "state": "EXECUTING",
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 6.1,
+          "elapsed_minutes": 17.0,
           "phase_badge": null,
           "slot": 17,
           "slot_id": "linux-17",
@@ -163,27 +163,27 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 2.5,
-          "phase_badge": "pytest",
+          "elapsed_minutes": null,
+          "phase_badge": null,
           "slot": 18,
           "slot_id": "linux-18",
+          "state": "IDLE",
+          "workflow_category": null
+        },
+        {
+          "elapsed_minutes": 1.5,
+          "phase_badge": "jest",
+          "slot": 19,
+          "slot_id": "linux-19",
           "state": "EXECUTING",
           "workflow_category": null
         },
         {
           "elapsed_minutes": null,
-          "phase_badge": "disk_critical_with_down",
-          "slot": 19,
-          "slot_id": "linux-19",
-          "state": "DOWN",
-          "workflow_category": null
-        },
-        {
-          "elapsed_minutes": 9.7,
-          "phase_badge": "jest",
+          "phase_badge": null,
           "slot": 20,
           "slot_id": "linux-20",
-          "state": "EXECUTING",
+          "state": "IDLE",
           "workflow_category": null
         }
       ],
@@ -263,8 +263,8 @@
     "overall": {},
     "workflows": []
   },
-  "observed_at": "2026-12-01T04:50:37Z",
-  "published_at": "2026-12-01T04:51:10Z",
+  "observed_at": "2026-12-01T05:01:29Z",
+  "published_at": "2026-12-01T05:02:07Z",
   "queue": {
     "fresh": null,
     "ghosts": null,
@@ -287,15 +287,15 @@
     "unverified_runs": 0
   },
   "reconciliation": {
-    "active_job_slots_occupied": 11,
+    "active_job_slots_occupied": 14,
     "active_workflow_runs": null,
     "available_pools": 1,
     "configured_slots": 20,
-    "cycling_slots": 4,
-    "down_slots": 5,
-    "explanation": "11 local runner slots actively executing; 5 down; 4 cycling; queue partial.",
+    "cycling_slots": 0,
+    "down_slots": 0,
+    "explanation": "14 local runner slots actively executing; queue partial.",
     "fresh_queued_runs": null,
-    "idle_slots": 0,
+    "idle_slots": 6,
     "inert_ghosts": null,
     "parked_slots": 0
   },
