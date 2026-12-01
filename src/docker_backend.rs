@@ -7513,7 +7513,7 @@ esac
         std::fs::write(
             &docker,
             format!(
-                "#!/bin/sh\nPATH=/usr/bin:/bin\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in rm) exit 0;; *) exit 99;; esac\n",
+                "#!/bin/sh\nPATH=/usr/bin:/bin\n# Endpoint selection is global Docker setup; record the operation itself.\nif [ \"${{1:-}}\" = \"--host\" ]; then shift 2; fi\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in rm) exit 0;; *) exit 99;; esac\n",
                 docker_calls.display()
             ),
         )
