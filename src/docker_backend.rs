@@ -1164,8 +1164,8 @@ pub fn release_stale_slots(cfg: &Config) -> Result<usize> {
     let assignments = read_slot_assignments_for(Some(cfg))?;
     let local_container_names = match managed_containers() {
         Ok(containers) => {
-            poll_peak_rss(&containers);
             reconcile_peak_rss_containers(&containers);
+            poll_peak_rss(&containers);
             Some(
                 containers
                     .iter()
@@ -4409,17 +4409,13 @@ fn poll_peak_rss(containers: &[ManagedContainer]) {
         .map(|container| (container.id.clone(), container.name.clone()))
         .collect::<BTreeMap<_, _>>();
     let container_ids = container_names.keys().cloned().collect::<Vec<_>>();
+    let mut last_poll = LAST_PEAK_RSS_POLL.lock().unwrap();
     let now = Instant::now();
-    {
-        let mut last_poll = LAST_PEAK_RSS_POLL.lock().unwrap();
-        if last_poll.is_some_and(|previous| now.duration_since(previous) < PEAK_RSS_POLL_DEBOUNCE) {
-            return;
-        }
+    if last_poll.is_some_and(|previous| now.duration_since(previous) < PEAK_RSS_POLL_DEBOUNCE) {
+        return;
     }
-    if spawn_peak_rss_poll(move || {
-        collect_peak_rss(&container_ids, &container_names);
-    }) {
-        *LAST_PEAK_RSS_POLL.lock().unwrap() = Some(now);
+    if spawn_peak_rss_poll(move || collect_peak_rss(&container_ids, &container_names)) {
+        *last_poll = Some(now);
     }
 }
 
@@ -4459,11 +4455,7 @@ fn collect_peak_rss(container_ids: &[String], container_names: &BTreeMap<String,
     for id in container_ids {
         cmd.arg(id);
     }
-    // Deliberately short, dedicated timeout (NOT the full 45s DOCKER_TIMEOUT):
-    // this call runs inside release_stale_slots, which ensure_count_outcome
-    // calls BEFORE checking alive count / spawning replacements — a stalled
-    // telemetry-only call must not meaningfully delay respawn decisions.
-    // Bead ez-gh-actions-yz6b round 3 (adversarial review P2 finding).
+    // Bound the background Docker request even if the daemon stops responding.
     const PEAK_RSS_POLL_TIMEOUT: Duration = Duration::from_secs(10);
     let out = match run_docker_with_timeout(cmd, "polling peak RSS", PEAK_RSS_POLL_TIMEOUT) {
         Ok(out) if out.status.success() => out,
@@ -4482,12 +4474,8 @@ fn collect_peak_rss(container_ids: &[String], container_names: &BTreeMap<String,
     let samples = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| {
-            let Some((name, mem_usage)) = line.split_once('\t') else {
-                return None;
-            };
-            let Some(mb) = parse_mem_usage_mb(mem_usage) else {
-                return None;
-            };
+            let (name, mem_usage) = line.split_once('\t')?;
+            let mb = parse_mem_usage_mb(mem_usage)?;
             container_names
                 .get(name)
                 .map(|container_name| (name.to_string(), container_name.clone(), mb))
@@ -4556,8 +4544,6 @@ fn reconcile_peak_rss_containers(containers: &[ManagedContainer]) {
             eprintln!(
                 "info: runner {name} reclaimed — peak RSS {peak_mb} MB observed over lifetime"
             );
-        } else {
-            peaks.remove(&id);
         }
     }
     for container in containers {
@@ -5748,20 +5734,49 @@ pub fn ensure_count_outcome(cfg: &Config, backend: Backend) -> Result<EnsureCoun
 mod tests {
     #[test]
     fn blocked_peak_rss_collection_does_not_block_refill_or_start_another_poll() {
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        assert!(spawn_peak_rss_poll(move || {
-            started_tx.send(()).unwrap();
-            let _ = release_rx.recv_timeout(Duration::from_secs(2));
-        }));
-        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert!(!spawn_peak_rss_poll(|| {}));
-        release_tx.send(()).unwrap();
+        let _env = TestEnv::new("blocked_peak_rss_collection");
+        let test_dir = _env.path.parent().unwrap();
+        let script = test_dir.join("fake-docker");
+        let started = test_dir.join("stats-started");
+        let release = test_dir.join("release-stats");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = stats ] || exit 2\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nprintf 'container-id-1\\t100MiB / 1GiB\\n'\n",
+                started.display(),
+                release.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+        let fake_gh = test_dir.join("fake-gh");
+        std::fs::write(&fake_gh, "#!/bin/sh\nprintf '[]\\n'\n").unwrap();
+        std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _gh_guard = crate::github::with_gh_exe(fake_gh.to_str().unwrap());
+        let container = ManagedContainer {
+            id: "container-id-1".into(),
+            name: "ez-runner-c-1".into(),
+            state: "running".into(),
+            running_for: "1 minute".into(),
+        };
+        *TEST_MANAGED_CONTAINERS.lock().unwrap() = Some(vec![container.clone()]);
+        let start = Instant::now();
+        release_stale_slots(&cfg_with(1, "ez-runner-c")).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !started.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(started.exists(), "fake docker stats did not start");
+        poll_peak_rss(std::slice::from_ref(&container));
+        std::fs::write(&release, "release").unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
         while PEAK_RSS_POLL_RUNNING.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(!PEAK_RSS_POLL_RUNNING.load(Ordering::Acquire));
+        assert_eq!(cached_peak_rss_mb("ez-runner-c-1"), 100);
     }
 
     #[test]
