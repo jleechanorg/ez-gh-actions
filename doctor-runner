@@ -2067,7 +2067,7 @@ read -r VERDICT_TOTAL VERDICT_CONFIGURED VERDICT_EXECUTING VERDICT_IDLE_OK VERDI
 # is healthy -- say so and exit non-zero so callers/CI cannot read a quota wall
 # as a green fleet (codex P0 on PR #214; measured live at 0/5000 quota).
 if [ "${QUEUE_TAIL_UNPROVEN:-0}" -eq 1 ] || [ "${API_UNVERIFIED:-0}" -gt 0 ] || [ "${REMOTE_ENDPOINT_UNVERIFIED:-0}" -eq 1 ]; then
-  warn "fleet INCONCLUSIVE: all measurable gates passed ($VERDICT_EXECUTING executing, $VERDICT_IDLE_OK idle-ok, $VERDICT_DOWN down of $VERDICT_CONFIGURED) BUT some evidence is UNPROVEN (QUEUE_TAIL_UNPROVEN=${QUEUE_TAIL_UNPROVEN:-0}, API_UNVERIFIED=${API_UNVERIFIED:-0}, REMOTE_ENDPOINT_UNVERIFIED=${REMOTE_ENDPOINT_UNVERIFIED:-0}) — NOT a healthy verdict; re-run when the unavailable proof source recovers"
+  warn "fleet INCONCLUSIVE: measured $VERDICT_EXECUTING executing, $VERDICT_IDLE_OK idle-ok, $VERDICT_DOWN down, and ${#REMOTE_UNVERIFIED_SLOTS[@]} remote slot(s) UNVERIFIED of $FLEET_CONFIGURED_COUNT configured; evidence is UNPROVEN (QUEUE_TAIL_UNPROVEN=${QUEUE_TAIL_UNPROVEN:-0}, API_UNVERIFIED=${API_UNVERIFIED:-0}, REMOTE_ENDPOINT_UNVERIFIED=${REMOTE_ENDPOINT_UNVERIFIED:-0}) — NOT a healthy verdict; re-run when the unavailable proof source recovers"
   info "fleet (API count, may truncate under rate limit): $ONLINE/$TOTAL runners online, $BUSY busy, $CONTAINER_COUNT containers up (local only), $LOOP_FAILS loop errors"
   exit 3
 fi

@@ -194,6 +194,14 @@ fi
 grep -Fq 'live-slot count gate UNVERIFIED because remote Docker endpoint proof is unavailable' "$ROOT/doctor-runner" || {
   echo 'FAIL: the skipped live-slot count gate does not identify its missing proof'; exit 1;
 }
+grep -Fq '${#REMOTE_UNVERIFIED_SLOTS[@]} remote slot(s) UNVERIFIED of $FLEET_CONFIGURED_COUNT configured' "$ROOT/doctor-runner" || {
+  echo 'FAIL: inconclusive fleet summary omits remote unknown slots from its configured total'; exit 1;
+}
+critical_exit_line=$(grep -nF 'if [ "$CRITICAL" -gt 0 ] || [ "${HOST_LIFECYCLE_CRITICAL:-0}" -gt 0 ]; then' "$ROOT/doctor-runner" | cut -d: -f1)
+inconclusive_line=$(grep -nF 'if [ "${QUEUE_TAIL_UNPROVEN:-0}" -eq 1 ] || [ "${API_UNVERIFIED:-0}" -gt 0 ] || [ "${REMOTE_ENDPOINT_UNVERIFIED:-0}" -eq 1 ]; then' "$ROOT/doctor-runner" | cut -d: -f1)
+[ -n "$critical_exit_line" ] && [ -n "$inconclusive_line" ] && [ "$critical_exit_line" -lt "$inconclusive_line" ] || {
+  echo 'FAIL: independent critical runner failures no longer take precedence over inconclusive exit 3'; exit 1;
+}
 echo 'PASS: unresolved remote endpoint forces an explicit inconclusive fleet verdict'
 
 # A loaded unit with a known endpoint and no container can still be cycling
