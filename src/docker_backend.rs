@@ -5743,7 +5743,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\n[ \"$1\" = stats ] || exit 2\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nprintf 'container-id-1\\t100MiB / 1GiB\\n'\n",
+                "#!/bin/sh\nif [ \"$1\" = --host ]; then shift 2; fi\n[ \"$1\" = stats ] || exit 2\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nprintf 'container-id-1\\t100MiB / 1GiB\\n'\n",
                 started.display(),
                 release.display()
             ),
