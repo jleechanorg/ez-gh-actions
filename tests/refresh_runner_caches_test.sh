@@ -207,6 +207,89 @@ for slug, expected_sha in [("jleechanorg__testrepo", sha1), ("jleechanorg__maste
 PY
 pass "(b1) mirror symlink, SEED_SHA/MAIN_SHA, master fallback, commit-graph removal, permissions"
 
+# (b1a) Reject a generation with missing reachable objects and retain the prior active mirror.
+"${PYTHON_BIN}" - "${REPO_ROOT}/scripts" "${WORK}/mirror_publication" <<'PY'
+import os
+import subprocess
+import sys
+
+scripts_dir, root = sys.argv[1:]
+sys.path.insert(0, scripts_dir)
+import ezgha_git_mirrors as mirrors  # noqa: E402
+
+
+def git(*args):
+    return subprocess.run(["git", *args], check=True, text=True, capture_output=True).stdout.strip()
+
+
+origin = os.path.join(root, "origin.git")
+checkout = os.path.join(root, "checkout")
+mirror_root = os.path.join(root, "mirrors")
+staging = os.path.join(mirror_root, ".staging")
+generations = os.path.join(mirror_root, "generations")
+active = os.path.join(mirror_root, "active")
+repo = "fixture/repository"
+slug = repo.replace("/", "__")
+os.makedirs(root, exist_ok=True)
+os.makedirs(mirror_root, exist_ok=True)
+git("init", "--bare", "-q", origin)
+git("--git-dir", origin, "symbolic-ref", "HEAD", "refs/heads/main")
+git("clone", "-q", origin, checkout)
+git("-C", checkout, "config", "core.hooksPath", "/dev/null")
+git("-C", checkout, "checkout", "-q", "-B", "main")
+with open(os.path.join(checkout, "tracked"), "w", encoding="utf-8") as fh:
+    fh.write("seed\n")
+git("-C", checkout, "add", "tracked")
+git("-C", checkout, "-c", "user.name=fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "seed")
+git("-C", checkout, "push", "-q", "origin", "main")
+os.makedirs(staging)
+os.makedirs(generations)
+os.makedirs(active)
+staging_dir = os.path.join(staging, f"{slug}.git")
+git("clone", "-q", "--bare", f"file://{origin}", staging_dir)
+mirrors._publish_repo_generation(repo, f"file://{origin}", staging, generations, active, os.path.realpath(generations))
+active_link = os.path.join(active, slug)
+previous_target = os.readlink(active_link)
+
+with open(os.path.join(checkout, "tracked"), "a", encoding="utf-8") as fh:
+    fh.write("advance\n")
+git("-C", checkout, "add", "tracked")
+git("-C", checkout, "-c", "user.name=fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "advance")
+git("-C", checkout, "push", "-q", "origin", "main")
+git("-C", staging_dir, "fetch", "--prune", f"file://{origin}", "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
+
+real_run_cmd = mirrors.run_cmd
+
+
+def break_local_generation(cmd, *args, **kwargs):
+    result = real_run_cmd(cmd, *args, **kwargs)
+    if cmd[:5] == ["git", "clone", "--bare", "--local", staging_dir]:
+        generation_dir = cmd[5]
+        pack_dir = os.path.join(generation_dir, "objects", "pack")
+        for name in os.listdir(pack_dir):
+            os.unlink(os.path.join(pack_dir, name))
+    return result
+
+
+mirrors.run_cmd = break_local_generation
+try:
+    try:
+        mirrors._publish_repo_generation(repo, f"file://{origin}", staging, generations, active, os.path.realpath(generations))
+    except RuntimeError as exc:
+        assert "incomplete mirror generation" in str(exc), exc
+    else:
+        raise AssertionError("incomplete generation was published")
+finally:
+    mirrors.run_cmd = real_run_cmd
+
+assert os.readlink(active_link) == previous_target, "failed candidate replaced the active mirror"
+assert not [name for name in os.listdir(generations) if name.startswith(f".{slug}.")], "failed candidate was left staged"
+mirrors._publish_repo_generation(repo, f"file://{origin}", staging, generations, active, os.path.realpath(generations))
+assert os.readlink(active_link) != previous_target, "valid retry did not publish"
+assert git("--git-dir", os.path.realpath(active_link), "rev-parse", "refs/heads/main") == git("-C", checkout, "rev-parse", "HEAD")
+PY
+pass "(b1a) incomplete generation leaves the active mirror intact and a valid retry publishes"
+
 run_b() {
   HOME="${HOME_B}" EZGHA_CACHE_TEST_FREE_GB=100 EZGHA_CACHE_TEST_OLDEST_CONTAINER_EPOCH=none \
     EZGHA_MIRROR_URL_TEMPLATE="file://${UPSTREAM_ROOT}/%s.git" \
