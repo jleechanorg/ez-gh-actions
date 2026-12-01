@@ -3768,6 +3768,14 @@ fn admission_preflight_error(error: anyhow::Error) -> anyhow::Error {
     anyhow::Error::new(AdmissionPreflightError(format!("{error:#}")))
 }
 
+fn jitconfig_start_error(error: anyhow::Error) -> anyhow::Error {
+    if error.downcast_ref::<github::RunnerNameConflict>().is_some() {
+        error
+    } else {
+        admission_preflight_error(error)
+    }
+}
+
 fn start_one_at_slot(cfg: &Config, backend: Backend, slot: u32) -> Result<(String, String)> {
     #[cfg(test)]
     {
@@ -3781,10 +3789,7 @@ fn start_one_at_slot(cfg: &Config, backend: Backend, slot: u32) -> Result<(Strin
         }
     }
 
-    start_one_with_generate_at_slot(cfg, backend, slot, |github, name, labels, owned_ids| {
-        github::generate_jitconfig(github, name, labels, owned_ids)
-            .map_err(admission_preflight_error)
-    })
+    start_one_with_generate_at_slot(cfg, backend, slot, github::generate_jitconfig)
 }
 
 /// Test-only convenience wrapper: allocates the next free slot itself (via
@@ -3827,13 +3832,10 @@ fn start_one_with_generate_at_slot(
     // must refuse before we touch any container or call generate_jitconfig.
     // effective_limits returns Err when cpu_burst=true but daemon is not
     // VM-contained OR daemon_capacity() returned no finite positive ncpu.
-    // Map through `admission_preflight_error` so the typed
-    // `AdmissionPreflightError` bucket covers BOTH JIT and effective_limits
-    // preflight; `start_missing_runners_with_starter` recognizes it via
-    // `downcast_ref` and converts it to `admission_paused_reason` instead
-    // of charging the slot's failure ladder (a preflight refusal is a
-    // whole-fleet config error, not a per-slot defect — opening circuits
-    // here would misclassify every slot as broken).
+    // Map JIT/configuration failures to the whole-refill preflight bucket,
+    // except a typed runner-name conflict: an occupied name only blocks its
+    // own slot, so that error keeps its type and follows the per-slot failure
+    // ladder while the refill can try free sibling slots.
     let (cpus, memory_mb) = effective_limits(cfg)
         .map_err(anyhow::Error::msg)
         .map_err(admission_preflight_error)?;
@@ -3855,7 +3857,9 @@ fn start_one_with_generate_at_slot(
         .collect();
     watchdog::ping();
     let (jit, runner_id) =
-        match generate_jitconfig(&cfg.github, &runner_name, &cfg.runner.labels, &owned_ids) {
+        match generate_jitconfig(&cfg.github, &runner_name, &cfg.runner.labels, &owned_ids)
+            .map_err(jitconfig_start_error)
+        {
             Ok(pair) => pair,
             Err(e) => {
                 let _ = release_slot_for(Some(cfg), slot);
@@ -7438,6 +7442,142 @@ esac
             "5 missing slots must mean 5 attempts across 5 DISTINCT slots, not 5 retries \
              concentrated on the single broken slot"
         );
+    }
+
+    #[test]
+    fn confirmed_runner_name_conflict_only_fails_its_slot_in_refill_batch() {
+        let env = TestEnv::new("jit_name_conflict_slot_isolation");
+        let cfg = cfg_with(3, "ez-runner-c");
+        let attempts = std::sync::Arc::new(Mutex::new(Vec::new()));
+
+        let systemic_error = jitconfig_start_error(anyhow::anyhow!("GitHub API returned 403"));
+        assert!(
+            systemic_error
+                .downcast_ref::<AdmissionPreflightError>()
+                .is_some(),
+            "systemic GitHub errors retain whole-refill admission handling"
+        );
+
+        let outcome = start_missing_runners_with_starter(&cfg, Backend::Docker, 3, {
+            let attempts = std::sync::Arc::clone(&attempts);
+            move |_cfg, _backend, slot| {
+                attempts.lock().unwrap().push(slot);
+                if slot == 1 {
+                    release_slot(slot)?;
+                    return Err(jitconfig_start_error(anyhow::Error::new(
+                        github::RunnerNameConflict::new(
+                            "ez-runner-c-1",
+                            "the GitHub registration name is already occupied",
+                        ),
+                    )));
+                }
+                Ok((
+                    format!("container-ez-runner-c-{slot}"),
+                    format!("ez-runner-c-{slot}"),
+                ))
+            }
+        })
+        .expect("a single occupied runner name must not stop sibling registrations");
+
+        assert_eq!(*attempts.lock().unwrap(), vec![1, 2, 3]);
+        assert_eq!(outcome.started, vec!["ez-runner-c-2", "ez-runner-c-3"]);
+        assert_eq!(outcome.start_failures, 1);
+        assert!(
+            outcome.admission_paused_reason.is_none(),
+            "a slot-scoped name conflict must not pause fleet admission"
+        );
+        assert_eq!(outcome.attempted_slots, HashSet::from([1, 2, 3]));
+
+        let state_path = env.path.with_file_name("failure_ladder.toml");
+        let ladder = FailureLadder::load(&state_path).unwrap();
+        assert!(!ladder.slot_is_open(1, now_epoch_secs()));
+        assert_eq!(ladder.open_slot_count(now_epoch_secs()), 0);
+        assert!(!ladder.fleet_admission_is_paused(now_epoch_secs()));
+    }
+
+    #[test]
+    fn start_one_preserves_confirmed_jit_name_conflict_type() {
+        let env = TestEnv::new("start_one_jit_name_conflict_type");
+        struct ResetDaemonCapacity;
+        impl Drop for ResetDaemonCapacity {
+            fn drop(&mut self) {
+                *TEST_DAEMON_CAPACITY.lock().unwrap() = None;
+            }
+        }
+        let _reset_daemon_capacity = ResetDaemonCapacity;
+        let cfg = cfg_with(3, "ez-runner-c");
+        *TEST_DAEMON_CAPACITY.lock().unwrap() = Some(Some((4.0, 8192)));
+
+        let docker_calls = env.path.with_file_name("docker_calls.log");
+        let docker = env.path.with_file_name("docker");
+        std::fs::write(
+            &docker,
+            format!(
+                "#!/bin/sh\nPATH=/usr/bin:/bin\n# Endpoint selection is global Docker setup; record the operation itself.\nif [ \"${{1:-}}\" = \"--host\" ]; then shift 2; fi\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in rm) exit 0;; *) exit 99;; esac\n",
+                docker_calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(docker.to_string_lossy().into_owned());
+
+        let gh = env.path.with_file_name("fake_gh");
+        std::fs::write(
+            &gh,
+            r#"#!/bin/sh
+PATH=/usr/bin:/bin
+case "$*" in
+  *generate-jitconfig*)
+    echo 'gh: Already exists - A runner with the name ez-runner-c-1 already exists. (HTTP 409)' >&2
+    exit 1
+    ;;
+  *--slurp*)
+    echo '[{"total_count":1,"runners":[{"id":658869,"name":"ez-runner-c-1","status":"offline","busy":true}]}]'
+    exit 0
+    ;;
+esac
+exit 99
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let gh_guard = github::with_gh_exe(gh.to_str().unwrap());
+
+        let slot = next_slot_excluding(&cfg, &HashSet::new())
+            .unwrap()
+            .expect("first slot should be allocatable");
+        assert_eq!(slot, 1);
+        let error = start_one_at_slot(&cfg, Backend::Docker, slot)
+            .expect_err("occupied JIT name must fail before docker run");
+
+        assert!(
+            error.downcast_ref::<github::RunnerNameConflict>().is_some(),
+            "the production start_one adapter must preserve the typed name conflict: {error:#}"
+        );
+        assert!(
+            error.downcast_ref::<AdmissionPreflightError>().is_none(),
+            "the slot conflict must not be converted into a whole-refill preflight pause"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&docker_calls)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["rm -f ez-runner-c-1"],
+            "production path may clean the slot container but must not start Docker"
+        );
+        assert!(
+            !read_slot_assignments_for(Some(&cfg))
+                .unwrap()
+                .assignments
+                .contains_key("1"),
+            "a failed JIT registration must release its slot reservation"
+        );
+
+        drop(gh_guard);
+        let _ = std::fs::remove_file(docker_calls);
+        let _ = std::fs::remove_file(docker);
+        let _ = std::fs::remove_file(gh);
     }
 
     #[test]
