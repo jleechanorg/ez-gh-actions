@@ -3789,10 +3789,7 @@ fn start_one_at_slot(cfg: &Config, backend: Backend, slot: u32) -> Result<(Strin
         }
     }
 
-    start_one_with_generate_at_slot(cfg, backend, slot, |github, name, labels, owned_ids| {
-        github::generate_jitconfig(github, name, labels, owned_ids)
-            .map_err(admission_preflight_error)
-    })
+    start_one_with_generate_at_slot(cfg, backend, slot, github::generate_jitconfig)
 }
 
 /// Test-only convenience wrapper: allocates the next free slot itself (via
@@ -7496,6 +7493,91 @@ esac
         assert!(!ladder.slot_is_open(1, now_epoch_secs()));
         assert_eq!(ladder.open_slot_count(now_epoch_secs()), 0);
         assert!(!ladder.fleet_admission_is_paused(now_epoch_secs()));
+    }
+
+    #[test]
+    fn start_one_preserves_confirmed_jit_name_conflict_type() {
+        let env = TestEnv::new("start_one_jit_name_conflict_type");
+        struct ResetDaemonCapacity;
+        impl Drop for ResetDaemonCapacity {
+            fn drop(&mut self) {
+                *TEST_DAEMON_CAPACITY.lock().unwrap() = None;
+            }
+        }
+        let _reset_daemon_capacity = ResetDaemonCapacity;
+        let cfg = cfg_with(3, "ez-runner-c");
+        *TEST_DAEMON_CAPACITY.lock().unwrap() = Some(Some((4.0, 8192)));
+
+        let docker_calls = env.path.with_file_name("docker_calls.log");
+        let docker = env.path.with_file_name("docker");
+        std::fs::write(
+            &docker,
+            format!(
+                "#!/bin/sh\nPATH=/usr/bin:/bin\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in rm) exit 0;; *) exit 99;; esac\n",
+                docker_calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(docker.to_string_lossy().into_owned());
+
+        let gh = env.path.with_file_name("fake_gh");
+        std::fs::write(
+            &gh,
+            r#"#!/bin/sh
+PATH=/usr/bin:/bin
+case "$*" in
+  *generate-jitconfig*)
+    echo 'gh: Already exists - A runner with the name ez-runner-c-1 already exists. (HTTP 409)' >&2
+    exit 1
+    ;;
+  *--slurp*)
+    echo '[{"total_count":1,"runners":[{"id":658869,"name":"ez-runner-c-1","status":"offline","busy":true}]}]'
+    exit 0
+    ;;
+esac
+exit 99
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let gh_guard = github::with_gh_exe(gh.to_str().unwrap());
+
+        let slot = next_slot_excluding(&cfg, &HashSet::new())
+            .unwrap()
+            .expect("first slot should be allocatable");
+        assert_eq!(slot, 1);
+        let error = start_one_at_slot(&cfg, Backend::Docker, slot)
+            .expect_err("occupied JIT name must fail before docker run");
+
+        assert!(
+            error.downcast_ref::<github::RunnerNameConflict>().is_some(),
+            "the production start_one adapter must preserve the typed name conflict: {error:#}"
+        );
+        assert!(
+            error.downcast_ref::<AdmissionPreflightError>().is_none(),
+            "the slot conflict must not be converted into a whole-refill preflight pause"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&docker_calls)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["rm -f ez-runner-c-1"],
+            "production path may clean the slot container but must not start Docker"
+        );
+        assert!(
+            !read_slot_assignments_for(Some(&cfg))
+                .unwrap()
+                .assignments
+                .contains_key("1"),
+            "a failed JIT registration must release its slot reservation"
+        );
+
+        drop(gh_guard);
+        let _ = std::fs::remove_file(docker_calls);
+        let _ = std::fs::remove_file(docker);
+        let _ = std::fs::remove_file(gh);
     }
 
     #[test]
