@@ -65,7 +65,8 @@ host="${*: -2:1}"
 cmd="${*: -1}"
 case "$host" in
   linux-host)
-    HOME="$REMOTE_TEST_HOME" PATH="$TMP_BIN:$PATH" bash -c "$cmd"
+    env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS \
+      HOME="$REMOTE_TEST_HOME" PATH="$TMP_BIN:$PATH" bash -c "$cmd"
     ;;
   mac-host)
     case "$cmd" in
