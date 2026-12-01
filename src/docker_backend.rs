@@ -456,61 +456,6 @@ fn live_runners_last_run_id(live_runners: &[github::RunnerInfo], runner_id: u64)
         .and_then(|r| r.run_id)
 }
 
-/// Best-effort peak RSS (in MiB) of the named local container, read via
-/// `docker stats --no-stream`. Returns `0` when:
-///   * the container does not exist (most common case in the reclaim path —
-///     we're reclaiming BECAUSE there's no container);
-///   * `docker stats` fails (transient daemon hiccup, secondary rate-limit);
-///   * the parser cannot make sense of the output.
-///
-/// Bead jleechan-tv58: populates the `peak_rss_mb` field in
-/// `ReclaimRecord`. `0` is a deliberate signal, not a failure — the field
-/// is forensic, not load-bearing.
-fn container_peak_rss_mb(container_name: &str) -> u64 {
-    // `docker stats` parses cleanly with `--no-stream --format '{{.MemUsage}}'`
-    // which yields strings like "123.4MiB / 7.7GiB" or "0B / 7.7GiB".
-    let out = match docker_cmd()
-        .args([
-            "stats",
-            "--no-stream",
-            "--format",
-            "{{.MemUsage}}",
-            container_name,
-        ])
-        .output()
-    {
-        Ok(o) if o.status.success() => o,
-        _ => return 0,
-    };
-    let s = String::from_utf8_lossy(&out.stdout);
-    // Take the part before the slash ("123.4MiB" -> "123.4MiB").
-    let head = s.trim().split('/').next().unwrap_or("").trim();
-    if head.is_empty() || head == "0B" {
-        return 0;
-    }
-    // Parse "<number><unit>" where unit is one of B/KiB/MiB/GiB/TiB. K8s /
-    // Docker use IEC binary suffixes (KiB, MiB, GiB) — the `.` is decimal,
-    // not binary, so we treat the number as a float and multiply by the
-    // binary-unit factor.
-    let (num_str, unit) = head.split_at(
-        head.find(|c: char| !c.is_ascii_digit() && c != '.')
-            .unwrap_or(head.len()),
-    );
-    let num: f64 = match num_str.parse() {
-        Ok(v) => v,
-        Err(_) => return 0,
-    };
-    let bytes = match unit {
-        "B" => num,
-        "KiB" => num * 1024.0,
-        "MiB" => num * 1024.0 * 1024.0,
-        "GiB" => num * 1024.0 * 1024.0 * 1024.0,
-        "TiB" => num * 1024.0 * 1024.0 * 1024.0 * 1024.0,
-        _ => return 0,
-    };
-    (bytes / (1024.0 * 1024.0)) as u64 // MiB
-}
-
 /// Resolve the path of the slot assignment file. Honors `EZGHA_SLOT_ASSIGNMENTS_PATH`
 /// (test escape hatch) and `XDG_CONFIG_HOME` (per XDG Base Directory spec),
 /// falling back to `~/.config`.
@@ -1219,11 +1164,12 @@ pub fn release_stale_slots(cfg: &Config) -> Result<usize> {
     let assignments = read_slot_assignments_for(Some(cfg))?;
     let local_container_names = match managed_containers() {
         Ok(containers) => {
+            reconcile_peak_rss_containers(&containers);
             poll_peak_rss(&containers);
             Some(
                 containers
-                    .into_iter()
-                    .map(|container| container.name)
+                    .iter()
+                    .map(|container| container.name.clone())
                     .collect::<HashSet<_>>(),
             )
         }
@@ -1234,9 +1180,6 @@ pub fn release_stale_slots(cfg: &Config) -> Result<usize> {
             None
         }
     };
-    if let Some(names) = &local_container_names {
-        reap_stale_peak_rss_entries(names);
-    }
     let reclaimed = release_stale_slots_from_with_containers_for(
         Some(cfg),
         &assignments,
@@ -1665,7 +1608,7 @@ fn release_stale_slots_from_with_containers_and_activity_for(
                                         ensure_daemon_start().elapsed().as_secs_f64();
                                     let last_run_id =
                                         live_runners_last_run_id(live_runners, rid).unwrap_or(0);
-                                    let peak_rss_mb = container_peak_rss_mb(&expected_name);
+                                    let peak_rss_mb = cached_peak_rss_mb(&expected_name);
                                     eprintln!(
                                         "info: release_stale_slots reclaimed slot {slot_n}: runner_id={rid} last_run_id={last_run_id} monotonic_ts={monotonic_secs:.3} wall_ts={wall_secs} elapsed_secs={elapsed} peak_rss_mb={peak_rss_mb} in_grace=false reason=gh-rejected-past-grace (local container {expected_name} is idle)"
                                     );
@@ -4441,60 +4384,78 @@ pub fn local_executing_runner_count(cfg: &Config) -> Result<ReadinessSummary> {
     executing_runner_count_from_containers(cfg, &containers, deadline)
 }
 
-/// Process-wide high-water-mark of each managed runner container's RSS, in
-/// MB, keyed by container name. Updated every `release_stale_slots` tick
-/// (the existing per-serve-tick reconciliation loop) and logged once a
-/// tracked container disappears (job finished / slot reclaimed / container
-/// removed). Bead ez-gh-actions-yz6b: this is observability only — it does
-/// NOT feed back into scheduling in this bead (deferred to a possible
-/// future VM-resize decision).
-static PEAK_RSS_MB: std::sync::Mutex<BTreeMap<String, u64>> =
+/// Process-wide high-water mark keyed by immutable Docker container ID.
+/// Container names are reusable slots, so keying by name could attribute a
+/// late sample from a finished job to its replacement container.
+static PEAK_RSS_MB: std::sync::Mutex<BTreeMap<String, (String, Option<u64>)>> =
     std::sync::Mutex::new(BTreeMap::new());
-
-/// Debounce window for `poll_peak_rss`: `ensure_count_outcome` calls
-/// `release_stale_slots` twice per serve tick (once before spawning new
-/// runners, once after, to release failed reservations from that cycle) —
-/// without this, the `docker stats` subprocess would fire twice per tick
-/// for no additional telemetry value. 5s is comfortably below the normal
-/// tick cadence (`serve_tick_seconds`, default 30, floor 5) so back-to-back
-/// same-tick calls collapse into one poll while genuinely separate ticks
-/// still poll fresh.
 const PEAK_RSS_POLL_DEBOUNCE: Duration = Duration::from_secs(5);
-
 static LAST_PEAK_RSS_POLL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
-/// Poll `docker stats --no-stream` for every currently-managed container
-/// and update the process-wide peak-RSS high-water mark. Best-effort: any
-/// failure (docker busy, transient error, unrecognized output format) is
-/// swallowed with a warning — RSS telemetry must never be able to block or
-/// break the reconciliation tick it rides along with.
-fn poll_peak_rss(containers: &[ManagedContainer]) {
-    // Debounce: collapse back-to-back calls within the same tick.
-    {
-        let mut last = LAST_PEAK_RSS_POLL.lock().unwrap();
-        let now = Instant::now();
-        if let Some(prev) = *last {
-            if now.duration_since(prev) < PEAK_RSS_POLL_DEBOUNCE {
-                return;
-            }
-        }
-        *last = Some(now);
-    }
+/// A single background stats poll may run at a time. Refill and stale-slot
+/// reconciliation never wait for diagnostic RSS collection.
+static PEAK_RSS_POLL_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
+/// Schedule a best-effort `docker stats --no-stream` poll for the managed
+/// containers. The subprocess runs off the reconciliation thread so a slow
+/// daemon cannot delay replacement runners.
+fn poll_peak_rss(containers: &[ManagedContainer]) {
     if containers.is_empty() {
         return;
     }
+    let container_names = containers
+        .iter()
+        .map(|container| (container.id.clone(), container.name.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let container_ids = container_names.keys().cloned().collect::<Vec<_>>();
+    let mut last_poll = LAST_PEAK_RSS_POLL.lock().unwrap();
+    let now = Instant::now();
+    if last_poll.is_some_and(|previous| now.duration_since(previous) < PEAK_RSS_POLL_DEBOUNCE) {
+        return;
+    }
+    if spawn_peak_rss_poll(move || collect_peak_rss(&container_ids, &container_names)) {
+        *last_poll = Some(now);
+    }
+}
+
+fn spawn_peak_rss_poll(task: impl FnOnce() + Send + 'static) -> bool {
+    use std::sync::atomic::Ordering;
+
+    if PEAK_RSS_POLL_RUNNING.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    match std::thread::Builder::new()
+        .name("ezgha-peak-rss".into())
+        .spawn(move || {
+            let _poll_guard = PeakRssPollGuard;
+            task();
+        }) {
+        Ok(_) => true,
+        Err(_) => {
+            PEAK_RSS_POLL_RUNNING.store(false, Ordering::Release);
+            false
+        }
+    }
+}
+
+struct PeakRssPollGuard;
+
+impl Drop for PeakRssPollGuard {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        PEAK_RSS_POLL_RUNNING.store(false, Ordering::Release);
+    }
+}
+
+fn collect_peak_rss(container_ids: &[String], container_names: &BTreeMap<String, String>) {
     let mut cmd = docker_cmd();
     cmd.arg("stats");
-    cmd.args(["--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}"]);
-    for c in containers {
-        cmd.arg(&c.id);
+    cmd.args(["--no-stream", "--format", "{{.ID}}\t{{.MemUsage}}"]);
+    for id in container_ids {
+        cmd.arg(id);
     }
-    // Deliberately short, dedicated timeout (NOT the full 45s DOCKER_TIMEOUT):
-    // this call runs inside release_stale_slots, which ensure_count_outcome
-    // calls BEFORE checking alive count / spawning replacements — a stalled
-    // telemetry-only call must not meaningfully delay respawn decisions.
-    // Bead ez-gh-actions-yz6b round 3 (adversarial review P2 finding).
+    // Bound the background Docker request even if the daemon stops responding.
     const PEAK_RSS_POLL_TIMEOUT: Duration = Duration::from_secs(10);
     let out = match run_docker_with_timeout(cmd, "polling peak RSS", PEAK_RSS_POLL_TIMEOUT) {
         Ok(out) if out.status.success() => out,
@@ -4510,17 +4471,31 @@ fn poll_peak_rss(containers: &[ManagedContainer]) {
             return;
         }
     };
+    let samples = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (name, mem_usage) = line.split_once('\t')?;
+            let mb = parse_mem_usage_mb(mem_usage)?;
+            container_names
+                .get(name)
+                .map(|container_name| (name.to_string(), container_name.clone(), mb))
+        })
+        .collect::<Vec<_>>();
     let mut peaks = PEAK_RSS_MB.lock().unwrap();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let Some((name, mem_usage)) = line.split_once('\t') else {
-            continue;
-        };
-        let Some(mb) = parse_mem_usage_mb(mem_usage) else {
-            continue;
-        };
-        let entry = peaks.entry(name.to_string()).or_insert(0);
-        if mb > *entry {
-            *entry = mb;
+    for (id, name, mb) in samples {
+        update_peak_rss_sample(&mut peaks, id, name, mb);
+    }
+}
+
+fn update_peak_rss_sample(
+    peaks: &mut BTreeMap<String, (String, Option<u64>)>,
+    id: String,
+    name: String,
+    sample_mb: u64,
+) {
+    if let Some((current_name, peak)) = peaks.get_mut(&id) {
+        if *current_name == name {
+            *peak = Some(peak.unwrap_or_default().max(sample_mb));
         }
     }
 }
@@ -4553,20 +4528,40 @@ fn parse_docker_size_mb(s: &str) -> Option<u64> {
 /// last poll (job finished, slot reclaimed, container removed). Called once
 /// per `release_stale_slots` tick with the fresh set of currently-alive
 /// managed container names.
-fn reap_stale_peak_rss_entries(alive_names: &HashSet<String>) {
+fn reconcile_peak_rss_containers(containers: &[ManagedContainer]) {
     let mut peaks = PEAK_RSS_MB.lock().unwrap();
+    let alive_ids = containers
+        .iter()
+        .map(|container| container.id.as_str())
+        .collect::<HashSet<_>>();
     let gone: Vec<String> = peaks
         .keys()
-        .filter(|name| !alive_names.contains(*name))
+        .filter(|id| !alive_ids.contains(id.as_str()))
         .cloned()
         .collect();
-    for name in gone {
-        if let Some(peak_mb) = peaks.remove(&name) {
+    for id in gone {
+        if let Some((name, Some(peak_mb))) = peaks.remove(&id) {
             eprintln!(
                 "info: runner {name} reclaimed — peak RSS {peak_mb} MB observed over lifetime"
             );
         }
     }
+    for container in containers {
+        peaks
+            .entry(container.id.clone())
+            .or_insert_with(|| (container.name.clone(), None));
+    }
+}
+
+fn cached_peak_rss_mb(container_name: &str) -> u64 {
+    PEAK_RSS_MB
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|(name, _)| name == container_name)
+        .filter_map(|(_, peak)| *peak)
+        .max()
+        .unwrap_or(0)
 }
 
 fn current_prefix_containers<'a>(
@@ -5737,6 +5732,89 @@ pub fn ensure_count_outcome(cfg: &Config, backend: Backend) -> Result<EnsureCoun
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn blocked_peak_rss_collection_does_not_block_refill_or_start_another_poll() {
+        let _env = TestEnv::new("blocked_peak_rss_collection");
+        *LAST_PEAK_RSS_POLL.lock().unwrap() = None;
+        let test_dir = _env.path.parent().unwrap();
+        let script = test_dir.join("fake-docker");
+        let started = test_dir.join("stats-started");
+        let release = test_dir.join("release-stats");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --host ]; then shift 2; fi\n[ \"$1\" = stats ] || exit 2\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nprintf 'container-id-1\\t100MiB / 1GiB\\n'\n",
+                started.display(),
+                release.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+        let fake_gh = test_dir.join("fake-gh");
+        std::fs::write(&fake_gh, "#!/bin/sh\nprintf '[]\\n'\n").unwrap();
+        std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _gh_guard = crate::github::with_gh_exe(fake_gh.to_str().unwrap());
+        let container = ManagedContainer {
+            id: "container-id-1".into(),
+            name: "ez-runner-c-1".into(),
+            state: "running".into(),
+            running_for: "1 minute".into(),
+        };
+        *TEST_MANAGED_CONTAINERS.lock().unwrap() = Some(vec![container.clone()]);
+        let start = Instant::now();
+        release_stale_slots(&cfg_with(1, "ez-runner-c")).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !started.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(started.exists(), "fake docker stats did not start");
+        assert!(!spawn_peak_rss_poll(|| {}));
+        poll_peak_rss(std::slice::from_ref(&container));
+        std::fs::write(&release, "release").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while PEAK_RSS_POLL_RUNNING.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!PEAK_RSS_POLL_RUNNING.load(Ordering::Acquire));
+        assert_eq!(cached_peak_rss_mb("ez-runner-c-1"), 100);
+    }
+
+    #[test]
+    fn late_peak_rss_samples_cannot_resurrect_reaped_or_reused_slots() {
+        let mut peaks = BTreeMap::new();
+        peaks.insert(
+            "old-container-id".into(),
+            ("ez-runner-c-1".into(), Some(900)),
+        );
+
+        peaks.remove("old-container-id");
+        peaks.insert("new-container-id".into(), ("ez-runner-c-1".into(), None));
+        update_peak_rss_sample(
+            &mut peaks,
+            "old-container-id".into(),
+            "ez-runner-c-1".into(),
+            1200,
+        );
+        assert_eq!(peaks.get("new-container-id").unwrap().1, None);
+        assert!(!peaks.contains_key("old-container-id"));
+
+        update_peak_rss_sample(
+            &mut peaks,
+            "new-container-id".into(),
+            "ez-runner-c-1".into(),
+            1100,
+        );
+        update_peak_rss_sample(
+            &mut peaks,
+            "new-container-id".into(),
+            "ez-runner-c-1".into(),
+            800,
+        );
+        assert_eq!(peaks["new-container-id"].1, Some(1100));
+    }
+
     use super::*;
     use crate::config::{Config, Scope};
     use crate::platform::Platform;
@@ -14558,7 +14636,7 @@ esac
         assert_eq!(live_runners_last_run_id(&live, 999), None);
     }
 
-    /// Bead jleechan-tv58: `container_peak_rss_mb` must accept every shape
+    /// Peak RSS parsing must accept every shape
     /// of `docker stats --no-stream --format '{{.MemUsage}}'` output that
     /// the daemon could see (B / KiB / MiB / GiB) and degrade gracefully
     /// (return 0) when the container is gone or the parser is given
@@ -14572,62 +14650,17 @@ esac
         // same parse path the production helper uses, so a future regression
         // in the parser is caught even when CI runs on a host without
         // docker.
-        // We expose the parser via a thin re-implementation that mirrors
-        // the production helper exactly, asserting the same unit-conversion
-        // table and the 0B / empty / unknown-unit fall-through.
-        fn parse_mem_usage(s: &str) -> u64 {
-            let head = s.trim().split('/').next().unwrap_or("").trim();
-            if head.is_empty() || head == "0B" {
-                return 0;
-            }
-            let (num_str, unit) = head.split_at(
-                head.find(|c: char| !c.is_ascii_digit() && c != '.')
-                    .unwrap_or(head.len()),
-            );
-            let num: f64 = match num_str.parse() {
-                Ok(v) => v,
-                Err(_) => return 0,
-            };
-            let bytes = match unit {
-                "B" => num,
-                "KiB" => num * 1024.0,
-                "MiB" => num * 1024.0 * 1024.0,
-                "GiB" => num * 1024.0 * 1024.0 * 1024.0,
-                "TiB" => num * 1024.0 * 1024.0 * 1024.0 * 1024.0,
-                _ => return 0,
-            };
-            (bytes / (1024.0 * 1024.0)) as u64
-        }
-        // IEC binary units — note the difference between B vs KiB (1024
-        // vs 1), since docker stats uses IEC binary suffixes everywhere.
-        assert_eq!(parse_mem_usage("0B / 7.7GiB"), 0);
-        assert_eq!(parse_mem_usage("100B / 7.7GiB"), 0);
-        // 1 KiB ≈ 1/1024 MiB, rounds down to 0.
-        assert_eq!(parse_mem_usage("1KiB / 7.7GiB"), 0);
-        // 2 MiB exactly.
-        assert_eq!(parse_mem_usage("2MiB / 7.7GiB"), 2);
-        // 1500 MiB = 1500.
-        assert_eq!(parse_mem_usage("1500MiB / 7.7GiB"), 1500);
-        // 1 GiB = 1024 MiB.
-        assert_eq!(parse_mem_usage("1GiB / 7.7GiB"), 1024);
-        // Decimal fractions: 0.5GiB = 512MiB.
-        assert_eq!(parse_mem_usage("0.5GiB / 7.7GiB"), 512);
-        // Unknown unit -> 0 (not a panic).
-        assert_eq!(parse_mem_usage("100ZZ / 7.7GiB"), 0);
-        // Empty / whitespace -> 0.
-        assert_eq!(parse_mem_usage(""), 0);
-        assert_eq!(parse_mem_usage("   "), 0);
-        // Garbage number -> 0.
-        assert_eq!(parse_mem_usage("NaNMiB / 7.7GiB"), 0);
-
-        // The production helper must agree with the parser on at least the
-        // "container does not exist" and "garbage input" cases (it returns
-        // 0 for those by construction — `docker stats` exits non-zero when
-        // the container is missing, and the helper catches that).
-        assert_eq!(
-            container_peak_rss_mb("definitely-not-a-real-container-zzzzz"),
-            0
-        );
+        assert_eq!(parse_mem_usage_mb("0B / 7.7GiB"), Some(0));
+        assert_eq!(parse_mem_usage_mb("100B / 7.7GiB"), Some(0));
+        assert_eq!(parse_mem_usage_mb("1KiB / 7.7GiB"), Some(0));
+        assert_eq!(parse_mem_usage_mb("2MiB / 7.7GiB"), Some(2));
+        assert_eq!(parse_mem_usage_mb("1500MiB / 7.7GiB"), Some(1500));
+        assert_eq!(parse_mem_usage_mb("1GiB / 7.7GiB"), Some(1024));
+        assert_eq!(parse_mem_usage_mb("0.5GiB / 7.7GiB"), Some(512));
+        assert_eq!(parse_mem_usage_mb("100ZZ / 7.7GiB"), None);
+        assert_eq!(parse_mem_usage_mb(""), None);
+        assert_eq!(parse_mem_usage_mb("   "), None);
+        assert_eq!(parse_mem_usage_mb("NaNMiB / 7.7GiB"), None);
     }
 
     /// Bead jleechan-uurm: the ring buffer must cap at RECLAIM_RING_CAP
