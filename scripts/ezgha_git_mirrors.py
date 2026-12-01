@@ -252,16 +252,6 @@ def _publish_repo_generation(repo, url, staging_root, generations_dir, active_di
         shutil.rmtree(gen_tmp, ignore_errors=True)
     run_cmd(["git", "clone", "--bare", "--local", staging_dir, gen_tmp], timeout=300, env=GIT_SANITARY_ENV)
 
-    try:
-        run_cmd(
-            ["git", "-C", gen_tmp, "fsck", "--connectivity-only", "--no-dangling", "--no-reflogs"],
-            timeout=300,
-            env=GIT_SANITARY_ENV,
-        )
-    except subprocess.CalledProcessError as exc:
-        shutil.rmtree(gen_tmp, ignore_errors=True)
-        raise RuntimeError(f"refusing to publish incomplete mirror generation for {repo}") from exc
-
     info_dir = os.path.join(gen_tmp, "objects", "info")
     for cg_name in ("commit-graph", "commit-graphs"):
         cg_path = os.path.join(info_dir, cg_name)
@@ -269,6 +259,16 @@ def _publish_repo_generation(repo, url, staging_root, generations_dir, active_di
             shutil.rmtree(cg_path)
         elif os.path.lexists(cg_path):
             os.unlink(cg_path)
+
+    try:
+        run_cmd(
+            ["git", "-C", gen_tmp, "fsck", "--connectivity-only", "--no-dangling", "--no-reflogs"],
+            timeout=300,
+            env=GIT_SANITARY_ENV,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        shutil.rmtree(gen_tmp, ignore_errors=True)
+        raise RuntimeError(f"refusing to publish unverified mirror generation for {repo}") from exc
 
     for marker_name in ("SEED_SHA", "MAIN_SHA"):
         with open(os.path.join(gen_tmp, marker_name), "w", encoding="utf-8") as fh:

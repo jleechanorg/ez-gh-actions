@@ -276,7 +276,7 @@ try:
     try:
         mirrors._publish_repo_generation(repo, f"file://{origin}", staging, generations, active, os.path.realpath(generations))
     except RuntimeError as exc:
-        assert "incomplete mirror generation" in str(exc), exc
+        assert "unverified mirror generation" in str(exc), exc
     else:
         raise AssertionError("incomplete generation was published")
 finally:
