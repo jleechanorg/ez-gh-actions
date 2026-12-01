@@ -1281,8 +1281,12 @@ job_evidence_for_runner() {
 # interactive-client settings and are not the daemon's endpoint.
 REMOTE_DOCKER_HOST_CACHE=""
 REMOTE_DOCKER_HOST_CACHED_FOR=""
+REMOTE_DOCKER_SERVICE_MISSING_FOR=""
 remote_docker_env() {
   local host="$1"
+  if [ "$REMOTE_DOCKER_SERVICE_MISSING_FOR" = "$host" ]; then
+    return 3
+  fi
   if [ "$REMOTE_DOCKER_HOST_CACHED_FOR" = "$host" ]; then
     printf '%s' "$REMOTE_DOCKER_HOST_CACHE"
     return 0
@@ -1302,7 +1306,11 @@ remote_docker_env() {
       export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
       export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"
       unit_load_state=$(systemctl --user show ezgha.service -p LoadState --value 2>/dev/null) || exit 1
-      [ "$unit_load_state" = loaded ] || exit 1
+      case "$unit_load_state" in
+        loaded) ;;
+        not-found) printf '%s' '__EZGHA_SERVICE_MISSING__'; exit 0 ;;
+        *) exit 1 ;;
+      esac
       service_env=$(systemctl --user show ezgha.service -p Environment --value 2>/dev/null) || exit 1
       # Parse quoted systemctl assignments as data, never as shell code.
       # DOCKER_HOST_OVERRIDE is the ezgha-owned pointer and outranks a plain
@@ -1319,6 +1327,12 @@ remote_docker_env() {
       REMOTE_DOCKER_HOST_CACHED_FOR=""
       return 1
     }
+  if [ "$dh" = "__EZGHA_SERVICE_MISSING__" ]; then
+    REMOTE_DOCKER_SERVICE_MISSING_FOR="$host"
+    REMOTE_DOCKER_HOST_CACHED_FOR="$host"
+    REMOTE_DOCKER_HOST_CACHE=""
+    return 3
+  fi
   if [ -n "$dh" ]; then
     printf -v REMOTE_DOCKER_HOST_CACHE 'DOCKER_HOST=%q ' "$dh"
   else
@@ -1329,7 +1343,7 @@ remote_docker_env() {
 }
 
 probe_slot_state() {
-  # Echoes UNVERIFIED | DOWN | IDLE | EXECUTING for container "$2" on host "$1".
+  # Echoes SERVICE_MISSING | UNVERIFIED | DOWN | IDLE | EXECUTING for container "$2" on host "$1".
   # Return status 2 distinguishes an unresolved endpoint from an observed state.
   # (localhost = local docker, anything else = ssh against the remote
   # DAEMON's docker endpoint — see remote_docker_env).
@@ -1337,7 +1351,14 @@ probe_slot_state() {
   if [ "$host" = "localhost" ]; then
     running=$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)
   else
-    if ! denv=$(remote_docker_env "$host"); then
+    if denv=$(remote_docker_env "$host"); then
+      :
+    else
+      local endpoint_status=$?
+      if [ "$endpoint_status" -eq 3 ]; then
+        echo "SERVICE_MISSING"
+        return 0
+      fi
       warn "$host Docker endpoint unresolved — slot $name UNVERIFIED; no Docker probe issued" >&2
       echo "UNVERIFIED"
       return 2
@@ -1410,6 +1431,8 @@ list_slot_work() {
             fi
             case "$second_state" in
               DOWN) : ;;                            # persisted both docker samples — check journal next
+            SERVICE_MISSING) slot_state[i]="SERVICE_MISSING" ;;
+            UNVERIFIED) slot_state[i]="UNRESOLVED_ENDPOINT" ;;
               *)    slot_state[i]="CYCLING" ;;      # back Up — normal respawn, not a defect
             esac
             ;;
@@ -1438,6 +1461,8 @@ list_slot_work() {
         fi
         case "$third_state" in
           DOWN) slot_state[i]="DOWN" ;;
+          SERVICE_MISSING) slot_state[i]="SERVICE_MISSING" ;;
+          UNVERIFIED) slot_state[i]="UNRESOLVED_ENDPOINT" ;;
           *)    slot_state[i]="CYCLING" ;;
         esac
       done
@@ -1476,6 +1501,7 @@ list_slot_work() {
   LAST_CYCLING_SLOTS=()
   LAST_DOWN_SLOTS=()
   LAST_UNVERIFIED_SLOTS=()
+  LAST_SERVICE_MISSING_SLOTS=()
   local exec_n=0 idl=0 dn=0 cyc=0 unverified=0
   printf "    %-22s %-13s %s\n" "SLOT" "STATE" "EVIDENCE"
   for i in $(seq 1 "$count" 2>/dev/null); do
@@ -1526,6 +1552,12 @@ list_slot_work() {
         LAST_UNVERIFIED_SLOTS+=("$name")
         printf "    %-22s %-13s %s\n" "$name" "UNVERIFIED" "remote Docker endpoint unresolved; no Docker probe issued"
         ;;
+      SERVICE_MISSING)
+        unverified=$((unverified+1))
+        LAST_UNVERIFIED_SLOTS+=("$name")
+        LAST_SERVICE_MISSING_SLOTS+=("$name")
+        printf "    %-22s %-13s %s\n" "$name" "UNVERIFIED" "ezgha.service LoadState=not-found; Docker was not probed"
+        ;;
     esac
   done
   printf "  %s totals: %d executing, %d idle, %d cycling, %d down, %d UNVERIFIED (of %d configured)\n" "$label" "$exec_n" "$idl" "$cyc" "$dn" "$unverified" "$count"
@@ -1566,6 +1598,7 @@ REMOTE_IDLE_SLOTS=()
 REMOTE_CYCLING_SLOTS=()
 REMOTE_DOWN_SLOTS=()
 REMOTE_UNVERIFIED_SLOTS=()
+REMOTE_SERVICE_MISSING_SLOTS=()
 # REMOTE_UNREACHABLE is a sticky failure flag set in the SSH-failure branch
 # below. The previous code left REMOTE_*_SLOTS empty on SSH failure and
 # printed only a warn() — `configured` then collapsed to the local-only
@@ -1581,6 +1614,7 @@ REMOTE_UNVERIFIED_SLOTS=()
 REMOTE_UNREACHABLE=0
 REMOTE_CONFIG_UNPROVEN=0
 REMOTE_ENDPOINT_UNVERIFIED=0
+REMOTE_SERVICE_MISSING_CRITICAL=0
 if [ "$PLATFORM" = "macos" ]; then DEFAULT_REMOTE_COUNT="$DEFAULT_LINUX_RUNNER_COUNT"; else DEFAULT_REMOTE_COUNT="$DEFAULT_MAC_RUNNER_COUNT"; fi
 # INTENTIONAL REMOTE OPT-OUT (bead jleechan-hxz0). A deliberately parked
 # platform is a DECISION, not an outage, and the two must never render the
@@ -1671,10 +1705,14 @@ elif timeout 5 ssh -o ConnectTimeout=4 -o BatchMode=yes "$REMOTE_HOST" true >/de
   REMOTE_CYCLING_SLOTS=("${LAST_CYCLING_SLOTS[@]}")
   REMOTE_DOWN_SLOTS=("${LAST_DOWN_SLOTS[@]}")
   REMOTE_UNVERIFIED_SLOTS=("${LAST_UNVERIFIED_SLOTS[@]}")
+  REMOTE_SERVICE_MISSING_SLOTS=("${LAST_SERVICE_MISSING_SLOTS[@]}")
+  if [ "${#REMOTE_SERVICE_MISSING_SLOTS[@]}" -gt 0 ]; then
+    REMOTE_SERVICE_MISSING_CRITICAL=1
+  fi
   info "$REMOTE_LABEL slots (remote proof via ssh, single sample reused by verdict below): ${#REMOTE_EXECUTING_SLOTS[@]} executing, ${#REMOTE_IDLE_SLOTS[@]} idle, ${#REMOTE_CYCLING_SLOTS[@]} cycling, ${#REMOTE_DOWN_SLOTS[@]} down, ${#REMOTE_UNVERIFIED_SLOTS[@]} UNVERIFIED (of $REMOTE_COUNT configured)"
   if [ "${#REMOTE_UNVERIFIED_SLOTS[@]}" -gt 0 ]; then
     REMOTE_ENDPOINT_UNVERIFIED=1
-    warn "$REMOTE_LABEL Docker state UNVERIFIED for ${#REMOTE_UNVERIFIED_SLOTS[@]} slot(s): ${REMOTE_UNVERIFIED_SLOTS[*]} — endpoint lookup failed; these are not observed DOWN"
+    warn "$REMOTE_LABEL Docker state UNVERIFIED for ${#REMOTE_UNVERIFIED_SLOTS[@]} slot(s): ${REMOTE_UNVERIFIED_SLOTS[*]} — container state was not observed"
   fi
   if [ "${#REMOTE_DOWN_SLOTS[@]}" -gt 0 ]; then
     bad "$REMOTE_LABEL DOWN (no container) — ${#REMOTE_DOWN_SLOTS[@]} slot(s): ${REMOTE_DOWN_SLOTS[*]}"
@@ -1854,6 +1892,10 @@ CRITICAL=0
 # self-contained: it prints its own [BAD] with observed-vs-expected values
 # regardless of what upstream sections already printed, so the verdict can
 # never again name a count with no accompanying evidence.
+if [ "${REMOTE_SERVICE_MISSING_CRITICAL:-0}" -eq 1 ]; then
+  bad "verdict: remote ezgha.service is definitively missing on $REMOTE_HOST; remote Docker state remains UNVERIFIED"
+  CRITICAL=$((CRITICAL+1))
+fi
 if [ "$SERVICE_STATE" != "active" ] && [ "$LOCAL_DISABLED" -ne 1 ]; then
   bad "verdict: service-state gate FAILED (observed=$SERVICE_STATE, expected=active)"
   CRITICAL=$((CRITICAL+1))

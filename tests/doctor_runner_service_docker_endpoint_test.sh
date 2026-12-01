@@ -132,19 +132,16 @@ grep -qi 'endpoint.*unresolved\|unresolved.*endpoint' "$TMP/systemctl-failed.err
 }
 echo 'PASS: failed systemctl lookup is UNVERIFIED and issues no docker probe'
 
-# systemctl show may succeed for a missing unit and return an empty
-# Environment. That must not be mistaken for the loaded unit's native socket.
+# systemctl may prove the service unit is missing. Keep container state unknown
+# and skip Docker, while retaining a distinct internal state for the verdict.
 set +e
 missing_unit_state="$(run_case '' 0 linux-host not-found 2>"$TMP/systemd-unit-missing.err")"
 missing_unit_rc=$?
 set -e
 [ "$missing_unit_rc" -eq 0 ] || { echo "FAIL: missing unit lookup aborted probe (rc=$missing_unit_rc)"; exit 1; }
-[ "$missing_unit_state" = UNVERIFIED ] || { echo "FAIL: missing systemd unit should be UNVERIFIED, got $missing_unit_state"; exit 1; }
+[ "$missing_unit_state" = SERVICE_MISSING ] || { echo "FAIL: missing systemd unit was not distinguished from an unknown endpoint, got $missing_unit_state"; exit 1; }
 [ ! -s "$DOCKER_CALLS" ] || { echo 'FAIL: Docker was probed when systemd unit was not loaded'; cat "$DOCKER_CALLS"; exit 1; }
-grep -qi 'endpoint.*unresolved\|unresolved.*endpoint' "$TMP/systemd-unit-missing.err" || {
-  echo 'FAIL: missing unit lacked explicit unresolved-endpoint diagnostic'; cat "$TMP/systemd-unit-missing.err"; exit 1;
-}
-echo 'PASS: systemd LoadState=not-found is UNVERIFIED and issues no docker probe'
+echo 'PASS: systemd LoadState=not-found preserves unknown container state without a Docker probe'
 
 : > "$DOCKER_CALLS"
 malformed_state="$(run_case 'DOCKER_HOST_OVERRIDE="unterminated' 0 linux-host 2>"$TMP/malformed.err")"
@@ -153,7 +150,7 @@ malformed_state="$(run_case 'DOCKER_HOST_OVERRIDE="unterminated' 0 linux-host 2>
 grep -qi 'endpoint.*unresolved\|unresolved.*endpoint' "$TMP/malformed.err" || { echo 'FAIL: malformed unit Environment lacked unresolved diagnostic'; exit 1; }
 echo 'PASS: malformed quoted Environment is UNVERIFIED without Docker probe'
 
-# Full caller regression: unresolved endpoint must stay UNVERIFIED even when a
+# Full caller regression: unresolved endpoint and missing service stay UNVERIFIED even when a
 # recent journal line would ordinarily mean a resolved, containerless slot is
 # cycling. Exercise both systemctl failure and successful LoadState=not-found.
 for caller_case in failed not-found; do
@@ -170,10 +167,14 @@ for caller_case in failed not-found; do
     export SYSTEMCTL_FAIL UNIT_LOAD_STATE
     list_slot_work case 1 linux-host linux > "$TMP/caller.out"
     declare -p LAST_UNVERIFIED_SLOTS
+    declare -p LAST_SERVICE_MISSING_SLOTS
     cat "$TMP/caller.out"
   ) 2>"$TMP/caller-$caller_case.err")
   grep -Fq 'LAST_UNVERIFIED_SLOTS=([0]="case-1")' <<<"$caller_out" || { echo "FAIL: caller $caller_case did not preserve UNVERIFIED"; echo "$caller_out"; exit 1; }
   grep -Eq 'case-1 +UNVERIFIED' <<<"$caller_out" || { echo "FAIL: caller $caller_case did not print UNVERIFIED state"; echo "$caller_out"; exit 1; }
+  if [ "$caller_case" = not-found ]; then
+    grep -Fq 'LAST_SERVICE_MISSING_SLOTS=([0]="case-1")' <<<"$caller_out" || { echo 'FAIL: missing service did not reach the critical verdict input'; echo "$caller_out"; exit 1; }
+  fi
   ! grep -Eq 'case-1 +DOWN' <<<"$caller_out" || { echo "FAIL: caller $caller_case described unknown endpoint as DOWN"; echo "$caller_out"; exit 1; }
   [ ! -s "$DOCKER_CALLS" ] || { echo "FAIL: caller $caller_case issued Docker probe"; cat "$DOCKER_CALLS"; exit 1; }
   echo "PASS: full caller preserves $caller_case unresolved slot as UNVERIFIED despite journal evidence"
@@ -202,6 +203,101 @@ inconclusive_line=$(grep -nF 'if [ "${QUEUE_TAIL_UNPROVEN:-0}" -eq 1 ] || [ "${A
 [ -n "$critical_exit_line" ] && [ -n "$inconclusive_line" ] && [ "$critical_exit_line" -lt "$inconclusive_line" ] || {
   echo 'FAIL: independent critical runner failures no longer take precedence over inconclusive exit 3'; exit 1;
 }
+
+extract_verdict_block() {
+  local marker="$1"
+  awk -v marker="$marker" '
+    index($0, marker) { copying = 1 }
+    copying { print }
+    copying && /^[[:space:]]*fi$/ { exit }
+  ' "$ROOT/doctor-runner"
+}
+
+SERVICE_MISSING_GATE="$(extract_verdict_block 'REMOTE_SERVICE_MISSING_CRITICAL:-0')"
+SERVICE_MISSING_COLLECTION_GATE="$(extract_verdict_block 'REMOTE_SERVICE_MISSING_SLOTS[@]}" -gt 0')"
+SLOT_PROOF_GATE="$(extract_verdict_block 'SLOT_PROOF_CRITICAL:-0')"
+CRITICAL_EXIT_GATE="$(extract_verdict_block 'HOST_LIFECYCLE_CRITICAL:-0')"
+INCONCLUSIVE_EXIT_GATE="$(extract_verdict_block 'QUEUE_TAIL_UNPROVEN:-0}" -eq 1 ] || [ "${API_UNVERIFIED:-0}" -gt 0 ] || [ "${REMOTE_ENDPOINT_UNVERIFIED:-0}" -eq 1 ]; then')"
+[ -n "$SERVICE_MISSING_GATE" ] && [ -n "$SERVICE_MISSING_COLLECTION_GATE" ] && [ -n "$SLOT_PROOF_GATE" ] \
+  && [ -n "$CRITICAL_EXIT_GATE" ] && [ -n "$INCONCLUSIVE_EXIT_GATE" ] || {
+  echo 'FAIL: could not extract the live service-missing and verdict gates'; exit 1;
+}
+SLOT_CLASSIFICATION_GATE="$(awk '
+  /SLOT_PROOF_CRITICAL=0/ { copying = 1 }
+  copying && /# --- F4\. EXPLICIT-WORK INVENTORY/ { exit }
+  copying { print }
+' "$ROOT/doctor-runner")"
+[ -n "$SLOT_CLASSIFICATION_GATE" ] || { echo 'FAIL: could not extract the live per-slot DOWN/starvation classification'; exit 1; }
+
+run_verdict_case() (
+  local name="$1" missing_service="$2" slot_condition="$3"
+  CRITICAL=0 HOST_LIFECYCLE_CRITICAL=0
+  REMOTE_SERVICE_MISSING_CRITICAL=0 SLOT_PROOF_CRITICAL=0
+  DOWN_SLOTS=() IDLE_SLOTS=() EXECUTING_SLOTS=() CYCLING_SLOTS=()
+  STARVED_PRESENT=0 STARVE_QUEUED_COUNT=0 STARVE_OLDEST_MIN=0 IDLE_STARVED_THRESHOLD_MIN=5
+  if [ "$slot_condition" = down ]; then
+    DOWN_SLOTS=(ez-runner-c-3)
+  elif [ "$slot_condition" = starved ]; then
+    IDLE_SLOTS=(ez-runner-c-4)
+    STARVED_PRESENT=1 STARVE_QUEUED_COUNT=2 STARVE_OLDEST_MIN=8
+  fi
+  REMOTE_HOST=linux-host REMOTE_LABEL='linux (linux-host)' PLATFORM=linux
+  REMOTE_ENDPOINT_UNVERIFIED=1 QUEUE_TAIL_UNPROVEN=0 API_UNVERIFIED=0
+  REMOTE_EXECUTING_SLOTS=() REMOTE_IDLE_SLOTS=() REMOTE_CYCLING_SLOTS=() REMOTE_DOWN_SLOTS=()
+  REMOTE_UNVERIFIED_SLOTS=(ez-runner-c-1 ez-runner-c-2)
+  REMOTE_SERVICE_MISSING_SLOTS=()
+  LAST_SERVICE_MISSING_SLOTS=()
+  if [ "$missing_service" -eq 1 ]; then
+    LAST_SERVICE_MISSING_SLOTS=(ez-runner-c-1)
+  fi
+  FLEET_CONFIGURED_COUNT=24
+  VERDICT_EXECUTING=20 VERDICT_IDLE_OK=0 VERDICT_DOWN=0 VERDICT_CONFIGURED=20
+  ONLINE=20 TOTAL=24 BUSY=20 CONTAINER_COUNT=20 LOOP_FAILS=0
+  bad() { printf '[BAD] %s\n' "$*"; }
+  warn() { printf '[WARN] %s\n' "$*"; }
+  info() { :; }
+  ok() { :; }
+  emit_failure_remediation() { :; }
+  eval "$SLOT_CLASSIFICATION_GATE"
+  REMOTE_SERVICE_MISSING_SLOTS=("${LAST_SERVICE_MISSING_SLOTS[@]}")
+  eval "$SERVICE_MISSING_COLLECTION_GATE"
+  eval "$SERVICE_MISSING_GATE"
+  eval "$SLOT_PROOF_GATE"
+  eval "$CRITICAL_EXIT_GATE"
+  eval "$INCONCLUSIVE_EXIT_GATE"
+)
+
+assert_verdict_exit() {
+  local name="$1" missing_service="$2" slot_condition="$3" expected_rc="$4"
+  local output rc
+  set +e
+  output="$(run_verdict_case "$name" "$missing_service" "$slot_condition")"
+  rc=$?
+  set -e
+  [ "$rc" -eq "$expected_rc" ] || {
+    echo "FAIL: $name verdict exit was $rc, expected $expected_rc"; echo "$output"; exit 1;
+  }
+  echo "PASS: $name verdict exits $rc"
+  printf '%s\n' "$output"
+}
+
+missing_service_verdict="$(assert_verdict_exit missing-service 1 none 1)"
+grep -Fq 'remote ezgha.service is definitively missing' <<<"$missing_service_verdict" || {
+  echo 'FAIL: missing service did not emit its definitive critical'; exit 1;
+}
+unknown_endpoint_verdict="$(assert_verdict_exit endpoint-unknown 0 none 3)"
+grep -Fq '2 remote slot(s) UNVERIFIED of 24 configured' <<<"$unknown_endpoint_verdict" || {
+  echo 'FAIL: endpoint-only proof gap omitted unknown slots from the full fleet total'; exit 1;
+}
+down_verdict="$(assert_verdict_exit proven-down 0 down 1)"
+grep -Fq 'per-slot execution-proof gate FAILED' <<<"$down_verdict" || {
+  echo 'FAIL: a proven DOWN critical did not remain higher priority than endpoint uncertainty'; exit 1;
+}
+starved_verdict="$(assert_verdict_exit proven-starvation 0 starved 1)"
+grep -Fq 'per-slot execution-proof gate FAILED' <<<"$starved_verdict" || {
+  echo 'FAIL: a proven IDLE-STARVED critical did not remain higher priority than endpoint uncertainty'; exit 1;
+}
+echo 'PASS: definitive missing service exits 1, endpoint-only uncertainty exits 3, proven slot defects exit 1'
 echo 'PASS: unresolved remote endpoint forces an explicit inconclusive fleet verdict'
 
 # A loaded unit with a known endpoint and no container can still be cycling
