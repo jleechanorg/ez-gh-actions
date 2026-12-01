@@ -5,6 +5,18 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Preflight: doctor-runner runs the remote probe under `timeout` (GNU coreutils).
+# Stock macOS ships neither `timeout` nor `gtimeout`, so without this check the
+# failure surfaces as an unrelated endpoint/DOWN assertion. Name the real cause
+# instead (bead jleechan-hz5u).
+command -v timeout >/dev/null 2>&1 || {
+  echo 'FAIL: GNU `timeout` not found on PATH — doctor-runner requires it.' >&2
+  echo '      This is a missing test dependency, NOT a production defect.' >&2
+  echo '      macOS: brew install coreutils   (provides timeout/gtimeout)' >&2
+  echo '      Debian/Ubuntu: apt-get install coreutils' >&2
+  exit 1
+}
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin" "$TMP/remote-home"
@@ -175,6 +187,12 @@ grep -Fq '|| [ "${REMOTE_ENDPOINT_UNVERIFIED:-0}" -eq 1 ]; then' "$ROOT/doctor-r
 }
 grep -Fq 'fleet INCONCLUSIVE:' "$ROOT/doctor-runner" || {
   echo 'FAIL: unresolved remote endpoint lacks an explicit inconclusive verdict'; exit 1;
+}
+if ! grep -Fq 'if [ "${REMOTE_ENDPOINT_UNVERIFIED:-0}" -eq 1 ]; then' "$ROOT/doctor-runner"; then
+  echo 'FAIL: unresolved remote endpoint still reaches the live-slot count defect gate'; exit 1;
+fi
+grep -Fq 'live-slot count gate UNVERIFIED because remote Docker endpoint proof is unavailable' "$ROOT/doctor-runner" || {
+  echo 'FAIL: the skipped live-slot count gate does not identify its missing proof'; exit 1;
 }
 echo 'PASS: unresolved remote endpoint forces an explicit inconclusive fleet verdict'
 

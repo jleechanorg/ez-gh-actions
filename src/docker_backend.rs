@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -40,6 +40,8 @@ const DISK_MEASURE_STRIKES: u32 = 2;
 /// Incident-derived early warning for Mac host pressure. This is deliberately
 /// observability-only: `limits.min_free_disk_gb` remains the admission floor.
 const MACOS_HOST_DISK_PRESSURE_ALERT_GB: u64 = 40;
+const DISK_PROBE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
+static DISK_PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
 static CONSECUTIVE_DISK_NONE: AtomicU32 = AtomicU32::new(0);
 /// Once a failure-ladder transition cannot be persisted, the on-disk ledger
 /// is stale and the daemon must not admit another external start against it.
@@ -3879,8 +3881,37 @@ fn start_one_with_generate_at_slot(
         bail!(CPUS_REQUIRE_CPU_CONTROLLER_ERR);
     }
     cmd.args(["--cpus", &format!("{:.2}", cpus)]);
+    // Explicit container DNS (issue 229): the cloud-VM fleet ships a single
+    // forwarding resolver with `timeout:1 attempts:2` and no fallback, which
+    // surfaces as EAI_AGAIN / multi-minute download stalls under burst. Opt-in:
+    // unset keeps today's behavior (inherit the host's /etc/resolv.conf).
+    if let Some(dns) = &cfg.runner.dns {
+        for server in dns {
+            cmd.args(["--dns", server.as_str()]);
+        }
+    }
+    if let Some(dns_opts) = &cfg.runner.dns_opts {
+        for opt in dns_opts {
+            cmd.args(["--dns-opt", opt.as_str()]);
+        }
+    }
     cmd.args(["--pids-limit", &format!("{}", cfg.limits.pids)]);
     cmd.args(["--security-opt", "no-new-privileges"]);
+    // Bead jleechan-5khv: Docker's built-in seccomp profile denies
+    // clone(CLONE_NEWUSER), so any CI step that isolates itself with
+    // `unshare -Urn` dies with `Operation not permitted` on BOTH fleets --
+    // including the host where AppArmor is entirely disabled, which rules
+    // AppArmor out and leaves seccomp as the common denial. Both opt-ins are
+    // off by default: the hardened profile stays in place unless an operator
+    // deliberately widens it.
+    if let Some(profile) = &cfg.limits.seccomp_profile {
+        // Narrower route wins. A custom profile can allow clone(CLONE_NEWUSER)
+        // while keeping every other default denial, so it must never be
+        // silently replaced by `seccomp=unconfined`.
+        cmd.args(["--security-opt", &format!("seccomp={profile}")]);
+    } else if cfg.limits.allow_userns {
+        cmd.args(["--security-opt", "seccomp=unconfined"]);
+    }
     if let Some(parent) = &cfg.limits.cgroup_parent {
         cmd.args(["--cgroup-parent", parent]);
     }
@@ -3912,6 +3943,24 @@ fn start_one_with_generate_at_slot(
                 &format!("{}:/home/runner/.cache/pip", pip_cache.display()),
             ]);
             cmd.args(["-e", "PIP_CACHE_DIR=/home/runner/.cache/pip"]);
+        }
+    }
+    if let Some(git_mirrors) = &cfg.runner.git_mirror_host_path {
+        if std::path::Path::new(git_mirrors).is_dir() {
+            cmd.args([
+                "-v",
+                &format!("{}:/opt/ezgha-git-mirrors:ro", git_mirrors.display()),
+            ]);
+            cmd.args(["-e", "EZGHA_GIT_MIRRORS=/opt/ezgha-git-mirrors"]);
+        }
+    }
+    if let Some(npm_cache) = &cfg.runner.npm_cache_host_path {
+        if std::path::Path::new(npm_cache).is_dir() {
+            cmd.args([
+                "-v",
+                &format!("{}:/opt/ezgha-npm-cache:ro", npm_cache.display()),
+            ]);
+            cmd.args(["-e", "EZGHA_NPM_CACHE=/opt/ezgha-npm-cache"]);
         }
     }
     // Opt-in per-runner job workspace (bead jleechan-93cf): read-write mount
@@ -4717,6 +4766,41 @@ fn drain_inflight_registrations_inner(
     summary
 }
 
+fn next_disk_probe_name() -> String {
+    let seq = DISK_PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("ezgha-disk-probe-{}-{seq}", std::process::id())
+}
+
+/// Best-effort cleanup guard for a uniquely named `docker run` probe container.
+/// `--rm` alone is not honored when `docker run` fails during create/start or
+/// is killed on CLI timeout, which otherwise leaks `Created` containers.
+struct ProbeContainerGuard {
+    name: String,
+}
+
+impl Drop for ProbeContainerGuard {
+    fn drop(&mut self) {
+        let mut rm_cmd = docker_cmd();
+        rm_cmd.args(["rm", "-f", &self.name]);
+        if let Ok(out) = run_docker_with_timeout(
+            rm_cmd,
+            "cleaning up df disk probe container",
+            DISK_PROBE_CLEANUP_TIMEOUT,
+        ) {
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                if !stderr.to_ascii_lowercase().contains("no such container") {
+                    eprintln!(
+                        "warning: failed to clean up disk probe container {}: {}",
+                        self.name,
+                        stderr.trim()
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Free disk in GB as seen by the docker DAEMON, measured from inside a
 /// container: the container's root overlay lives on the daemon's storage, so
 /// this is the disk runner jobs will actually fill. A host-side `df` would
@@ -4727,9 +4811,28 @@ pub fn free_disk_gb(image: &str) -> Option<u64> {
         return free;
     }
 
+    free_disk_gb_with_timeout(image, DOCKER_TIMEOUT)
+}
+
+fn free_disk_gb_with_timeout(image: &str, timeout: Duration) -> Option<u64> {
+    let probe_name = next_disk_probe_name();
+    let _guard = ProbeContainerGuard {
+        name: probe_name.clone(),
+    };
+
     let mut cmd = docker_cmd();
-    cmd.args(["run", "--rm", "--entrypoint", "df", image, "-Pk", "/"]);
-    let out = run_docker(cmd, "measuring docker daemon free disk")
+    cmd.args([
+        "run",
+        "--rm",
+        "--name",
+        &probe_name,
+        "--entrypoint",
+        "df",
+        image,
+        "-Pk",
+        "/",
+    ]);
+    let out = run_docker_with_timeout(cmd, "measuring docker daemon free disk", timeout)
         .ok()
         .filter(|o| o.status.success())?;
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -5820,6 +5923,138 @@ mod tests {
         *TEST_HOST_FREE_DISK_GB.lock().unwrap() = None;
 
         assert!(host_free_disk_gb().is_some());
+    }
+
+    fn with_fake_df_probe_docker<F>(label: &str, run_body: &str, rm_body: &str, f: F)
+    where
+        F: FnOnce(&Path),
+    {
+        let _env = TestEnv::new(label);
+        *TEST_FREE_DISK_GB.lock().unwrap() = None;
+        let temp_dir = env::temp_dir().join(format!(
+            "ezgha-df-probe-test-{}-{label}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let log_path = temp_dir.join("docker-calls.log");
+        let script = temp_dir.join("docker");
+        let script_src = format!(
+            "#!/bin/sh\n\
+            PATH=/usr/bin:/bin\n\
+            if [ \"${{1:-}}\" = \"--host\" ]; then\n\
+              shift 2\n\
+            fi\n\
+            printf '%s\\n' \"$*\" >> '{}'\n\
+            case \"${{1:-}}\" in\n\
+              run)\n\
+                {run_body}\n\
+                ;;\n\
+              rm)\n\
+                {rm_body}\n\
+                ;;\n\
+              *)\n\
+                echo \"unexpected docker subcommand: $*\" >&2\n\
+                exit 99\n\
+                ;;\n\
+            esac\n",
+            log_path.to_string_lossy()
+        );
+        std::fs::write(&script, script_src).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+
+        f(&log_path);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    fn assert_only_probe_container_cleaned_up(log_path: &Path) {
+        let log = std::fs::read_to_string(log_path).expect("docker calls log should exist");
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "expected exactly `run` and `rm -f` invocations, got:\n{log}"
+        );
+        let run_tokens: Vec<&str> = lines[0].split_whitespace().collect();
+        assert_eq!(
+            run_tokens.get(0..3),
+            Some(["run", "--rm", "--name"].as_slice())
+        );
+        let probe_name = run_tokens[3];
+        assert!(
+            probe_name.starts_with("ezgha-disk-probe-"),
+            "probe container name must use ezgha-disk-probe- prefix, got {probe_name}"
+        );
+        assert_eq!(
+            run_tokens.get(4..),
+            Some(["--entrypoint", "df", "ezgha-runner:latest", "-Pk", "/"].as_slice())
+        );
+
+        let rm_tokens: Vec<&str> = lines[1].split_whitespace().collect();
+        assert_eq!(
+            rm_tokens,
+            vec!["rm", "-f", probe_name],
+            "cleanup must target ONLY the probe's unique container name"
+        );
+    }
+
+    #[test]
+    fn free_disk_gb_success_cleans_up_only_probe_container() {
+        with_fake_df_probe_docker(
+            "df_probe_success",
+            "printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\noverlay 104857600 41943040 41943040 50%% /\\n'\nexit 0",
+            "echo \"Error response from daemon: No such container: $3\" >&2\nexit 1",
+            |log_path| {
+                let free = free_disk_gb("ezgha-runner:latest");
+                assert_eq!(free, Some(40));
+                assert_only_probe_container_cleaned_up(log_path);
+            },
+        );
+    }
+
+    #[test]
+    fn free_disk_gb_startup_failure_cleans_up_only_probe_container() {
+        with_fake_df_probe_docker(
+            "df_probe_startup_failure",
+            "echo 'docker: Error response from daemon: container create failed' >&2\nexit 125",
+            "exit 0",
+            |log_path| {
+                let free = free_disk_gb("ezgha-runner:latest");
+                assert_eq!(free, None);
+                assert_only_probe_container_cleaned_up(log_path);
+            },
+        );
+    }
+
+    #[test]
+    fn free_disk_gb_timeout_cleans_up_only_probe_container() {
+        with_fake_df_probe_docker("df_probe_timeout", "exec sleep 30", "exit 0", |log_path| {
+            let start = Instant::now();
+            let free = free_disk_gb_with_timeout("ezgha-runner:latest", Duration::from_secs(1));
+            assert_eq!(free, None);
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "probe timeout took too long: {:?}",
+                start.elapsed()
+            );
+            assert_only_probe_container_cleaned_up(log_path);
+        });
+    }
+
+    #[test]
+    fn free_disk_gb_parse_failure_cleans_up_only_probe_container() {
+        with_fake_df_probe_docker(
+            "df_probe_parse_failure",
+            "printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\noverlay 100 50 not-a-number 50%% /\\n'\nexit 0",
+            "exit 0",
+            |log_path| {
+                let free = free_disk_gb("ezgha-runner:latest");
+                assert_eq!(free, None);
+                assert_only_probe_container_cleaned_up(log_path);
+            },
+        );
     }
 
     #[test]
@@ -9923,6 +10158,87 @@ esac
         );
     }
 
+    /// Issue 229: an explicitly configured resolver list must reach `docker run`
+    /// as `--dns`/`--dns-opt`, in the configured order (host forwarder first,
+    /// public fallbacks after it).
+    #[test]
+    fn dns_args_emitted_when_configured() {
+        let _env = TestEnv::new("dns_args_configured");
+        cpu_probe_overrides::set(Some(true));
+        let mut cfg = cfg_with(2, "ez-org-runner");
+        cfg.runner.dns = Some(vec![
+            "10.32.0.28".into(),
+            "1.1.1.1".into(),
+            "8.8.8.8".into(),
+        ]);
+        cfg.runner.dns_opts = Some(vec!["timeout:2".into(), "attempts:3".into()]);
+        let temp_dir = env::temp_dir().join(format!("ezgha-dns-args-test-{}", std::process::id()));
+
+        let capture = temp_dir.join("docker-args.log");
+        let script = fake_docker_capturing_args(&temp_dir, &capture);
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+
+        start_one_with_generate(&cfg, Backend::Docker, |_gh, _name, _labels, _owned| {
+            Ok(("jit".into(), 2222))
+        })
+        .expect("start_one should succeed");
+
+        let logged = std::fs::read_to_string(&capture).unwrap();
+        let run_line = logged
+            .lines()
+            .find(|l| l.contains("run "))
+            .expect("a docker run invocation should have been logged");
+        assert!(
+            run_line.contains("--dns 10.32.0.28"),
+            "run args should carry the host forwarder first; got: {run_line}"
+        );
+        assert!(
+            run_line.contains("--dns 1.1.1.1"),
+            "run args should carry the first public fallback; got: {run_line}"
+        );
+        assert!(
+            run_line.contains("--dns 8.8.8.8"),
+            "run args should carry the second public fallback; got: {run_line}"
+        );
+        assert!(
+            run_line.contains("--dns-opt timeout:2"),
+            "run args should carry the relaxed resolver timeout; got: {run_line}"
+        );
+        assert!(
+            run_line.contains("--dns-opt attempts:3"),
+            "run args should carry the raised resolver attempt count; got: {run_line}"
+        );
+    }
+
+    /// Issue 229 opt-in contract: with `dns`/`dns_opts` unset the container must
+    /// keep inheriting the host's `/etc/resolv.conf` — zero behavior change.
+    #[test]
+    fn dns_args_absent_when_unset() {
+        let _env = TestEnv::new("dns_args_unset");
+        cpu_probe_overrides::set(Some(true));
+        let cfg = cfg_with(2, "ez-org-runner");
+        let temp_dir = env::temp_dir().join(format!("ezgha-dns-unset-test-{}", std::process::id()));
+
+        let capture = temp_dir.join("docker-args.log");
+        let script = fake_docker_capturing_args(&temp_dir, &capture);
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+
+        start_one_with_generate(&cfg, Backend::Docker, |_gh, _name, _labels, _owned| {
+            Ok(("jit".into(), 3333))
+        })
+        .expect("start_one should succeed");
+
+        let logged = std::fs::read_to_string(&capture).unwrap();
+        let run_line = logged
+            .lines()
+            .find(|l| l.contains("run "))
+            .expect("a docker run invocation should have been logged");
+        assert!(
+            !run_line.contains("--dns"),
+            "no --dns/--dns-opt flag may be emitted when both fields are unset; got: {run_line}"
+        );
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn configured_cgroup_parent_is_emitted_on_runner_start() {
@@ -10367,6 +10683,155 @@ esac
     }
 
     #[test]
+    fn git_mirror_mount_emits_ro_bind_and_env_when_dir_exists() {
+        let _env = TestEnv::new("git_mirror_mount_present");
+        cpu_probe_overrides::set(Some(true));
+        let mut cfg = cfg_with(2, "ez-org-runner");
+        let temp_dir =
+            env::temp_dir().join(format!("ezgha-git-mirror-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let dir = temp_dir.join("mirrors");
+        std::fs::create_dir_all(&dir).unwrap();
+        cfg.runner.git_mirror_host_path = Some(dir.clone());
+
+        let capture = temp_dir.join("docker-args.log");
+        let script = fake_docker_capturing_args(&temp_dir, &capture);
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+
+        start_one_with_generate(&cfg, Backend::Docker, |_gh, _name, _labels, _owned| {
+            Ok(("jit".into(), 2223))
+        })
+        .expect("start_one should succeed");
+
+        let logged = std::fs::read_to_string(&capture).unwrap();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let run_line = logged
+            .lines()
+            .find(|l| l.contains("run "))
+            .expect("a docker run invocation should have been logged");
+        assert!(
+            run_line.contains(&format!("{}:/opt/ezgha-git-mirrors:ro", dir.display())),
+            "run args should mount configured git_mirror_host_path read-only; got: {run_line}"
+        );
+        assert!(
+            run_line.contains("-e EZGHA_GIT_MIRRORS=/opt/ezgha-git-mirrors"),
+            "run args should set EZGHA_GIT_MIRRORS; got: {run_line}"
+        );
+    }
+
+    #[test]
+    fn git_mirror_mount_skipped_when_dir_missing() {
+        let _env = TestEnv::new("git_mirror_mount_missing_fail_open");
+        cpu_probe_overrides::set(Some(true));
+        let mut cfg = cfg_with(2, "ez-org-runner");
+        let temp_dir = env::temp_dir().join(format!(
+            "ezgha-git-mirror-missing-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let missing_mirrors = temp_dir.join("missing-mirrors");
+        cfg.runner.git_mirror_host_path = Some(missing_mirrors);
+
+        let capture = temp_dir.join("docker-args.log");
+        let script = fake_docker_capturing_args(&temp_dir, &capture);
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+
+        start_one_with_generate(&cfg, Backend::Docker, |_gh, _name, _labels, _owned| {
+            Ok(("jit".into(), 2224))
+        })
+        .expect("start_one should succeed even when git_mirror_host_path is missing");
+
+        let logged = std::fs::read_to_string(&capture).unwrap();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let run_line = logged
+            .lines()
+            .find(|l| l.contains("run "))
+            .expect("a docker run invocation should have been logged");
+        assert!(
+            !run_line.contains("/opt/ezgha-git-mirrors"),
+            "a missing git_mirror_host_path must not be mounted (fail-open); got: {run_line}"
+        );
+        assert!(
+            !run_line.contains("EZGHA_GIT_MIRRORS"),
+            "a missing git_mirror_host_path must not set EZGHA_GIT_MIRRORS (fail-open); got: {run_line}"
+        );
+    }
+
+    #[test]
+    fn npm_cache_mount_added_when_configured_dir_exists() {
+        let _env = TestEnv::new("npm_cache_mount_present");
+        cpu_probe_overrides::set(Some(true));
+        let mut cfg = cfg_with(2, "ez-org-runner");
+        let temp_dir = env::temp_dir().join(format!("ezgha-npm-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let dir = temp_dir.join("npm-cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        cfg.runner.npm_cache_host_path = Some(dir.clone());
+
+        let capture = temp_dir.join("docker-args.log");
+        let script = fake_docker_capturing_args(&temp_dir, &capture);
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+
+        start_one_with_generate(&cfg, Backend::Docker, |_gh, _name, _labels, _owned| {
+            Ok(("jit".into(), 2225))
+        })
+        .expect("start_one should succeed");
+
+        let logged = std::fs::read_to_string(&capture).unwrap();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let run_line = logged
+            .lines()
+            .find(|l| l.contains("run "))
+            .expect("a docker run invocation should have been logged");
+        assert!(
+            run_line.contains(&format!("{}:/opt/ezgha-npm-cache:ro", dir.display())),
+            "run args should mount configured npm_cache_host_path read-only; got: {run_line}"
+        );
+        assert!(
+            run_line.contains("-e EZGHA_NPM_CACHE=/opt/ezgha-npm-cache"),
+            "run args should set EZGHA_NPM_CACHE; got: {run_line}"
+        );
+    }
+
+    #[test]
+    fn npm_cache_mount_skipped_when_dir_missing() {
+        let _env = TestEnv::new("npm_cache_mount_missing_fail_open");
+        cpu_probe_overrides::set(Some(true));
+        let mut cfg = cfg_with(2, "ez-org-runner");
+        let temp_dir = env::temp_dir().join(format!(
+            "ezgha-npm-cache-missing-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let missing_npm_cache = temp_dir.join("missing-npm-cache");
+        cfg.runner.npm_cache_host_path = Some(missing_npm_cache);
+
+        let capture = temp_dir.join("docker-args.log");
+        let script = fake_docker_capturing_args(&temp_dir, &capture);
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+
+        start_one_with_generate(&cfg, Backend::Docker, |_gh, _name, _labels, _owned| {
+            Ok(("jit".into(), 2226))
+        })
+        .expect("start_one should succeed even when npm_cache_host_path is missing");
+
+        let logged = std::fs::read_to_string(&capture).unwrap();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let run_line = logged
+            .lines()
+            .find(|l| l.contains("run "))
+            .expect("a docker run invocation should have been logged");
+        assert!(
+            !run_line.contains("/opt/ezgha-npm-cache"),
+            "a missing npm_cache_host_path must not be mounted (fail-open); got: {run_line}"
+        );
+        assert!(
+            !run_line.contains("EZGHA_NPM_CACHE"),
+            "a missing npm_cache_host_path must not set EZGHA_NPM_CACHE (fail-open); got: {run_line}"
+        );
+    }
+
+    #[test]
     fn workspace_mount_added_when_configured_root_exists() {
         let _env = TestEnv::new("workspace_mount_present");
         cpu_probe_overrides::set(Some(true));
@@ -10491,6 +10956,99 @@ esac
              workspace mount so /usr/local/bin/tar knows to guard extractions; \
              got: {run_line}"
         );
+    }
+
+    /// Bead jleechan-5khv: a CI step that isolates itself with `unshare -Urn`
+    /// fails `Operation not permitted` inside runner containers because
+    /// Docker's built-in seccomp profile denies clone(CLONE_NEWUSER). Proven
+    /// on both fleets, with AppArmor disabled on one -- so seccomp, not the
+    /// LSM, is the common denial. These three cases pin the contract: the
+    /// hardened default is untouched, an explicit profile is emitted, and an
+    /// explicit profile always wins over `allow_userns`.
+    #[test]
+    fn userns_seccomp_flags_are_opt_in_and_narrow_profile_wins() {
+        fn run_args_for(cfg: &crate::config::Config, tag: &str) -> String {
+            // NOTE: the fake docker helper writes this path into a shell script
+            // unquoted, so the directory name must be shell-safe -- no `{:?}`
+            // of a ThreadId (it renders as `ThreadId(2)` and breaks the script).
+            let temp_dir = env::temp_dir().join(format!(
+                "ezgha-userns-seccomp-{}-{}",
+                std::process::id(),
+                tag
+            ));
+            std::fs::create_dir_all(&temp_dir).unwrap();
+            let capture = temp_dir.join("docker-args.log");
+            let script = fake_docker_capturing_args(&temp_dir, &capture);
+            *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+            start_one_with_generate(cfg, Backend::Docker, |_gh, _name, _labels, _owned| {
+                Ok(("jit".into(), 7_777))
+            })
+            .expect("start_one should succeed");
+            let logged = std::fs::read_to_string(&capture).unwrap();
+            logged
+                .lines()
+                .find(|l| l.contains("run "))
+                .expect("a docker run invocation should have been logged")
+                .to_string()
+        }
+
+        // 1. Default: hardened profile, no unconfined, no custom seccomp.
+        {
+            let _env = TestEnv::new("seccomp_default_hardened");
+            const CASE: &str = "default-hardened";
+            cpu_probe_overrides::set(Some(true));
+            let cfg = cfg_with(1, "ez-org-runner");
+            let args = run_args_for(&cfg, CASE);
+            assert!(
+                args.contains("--security-opt no-new-privileges"),
+                "no-new-privileges must stay by default; got: {args}"
+            );
+            assert!(
+                !args.contains("seccomp=unconfined"),
+                "seccomp must NOT be relaxed by default; got: {args}"
+            );
+            assert!(
+                !args.contains("seccomp="),
+                "no seccomp profile should be passed by default; got: {args}"
+            );
+        }
+
+        // 2. allow_userns alone -> the deliberate unconfined relaxation.
+        {
+            let _env = TestEnv::new("seccomp_allow_userns");
+            const CASE: &str = "allow-userns";
+            cpu_probe_overrides::set(Some(true));
+            let mut cfg = cfg_with(1, "ez-org-runner");
+            cfg.limits.allow_userns = true;
+            let args = run_args_for(&cfg, CASE);
+            assert!(
+                args.contains("--security-opt seccomp=unconfined"),
+                "allow_userns should request seccomp=unconfined; got: {args}"
+            );
+            assert!(
+                args.contains("--security-opt no-new-privileges"),
+                "no-new-privileges must survive the relaxation; got: {args}"
+            );
+        }
+
+        // 3. A custom profile is narrower than unconfined and must win.
+        {
+            let _env = TestEnv::new("seccomp_custom_profile_wins");
+            const CASE: &str = "custom-profile";
+            cpu_probe_overrides::set(Some(true));
+            let mut cfg = cfg_with(1, "ez-org-runner");
+            cfg.limits.allow_userns = true;
+            cfg.limits.seccomp_profile = Some("/etc/ezgha/userns.json".into());
+            let args = run_args_for(&cfg, CASE);
+            assert!(
+                args.contains("--security-opt seccomp=/etc/ezgha/userns.json"),
+                "the explicit profile must be emitted; got: {args}"
+            );
+            assert!(
+                !args.contains("seccomp=unconfined"),
+                "an explicit profile must never be widened to unconfined; got: {args}"
+            );
+        }
     }
 
     #[test]
