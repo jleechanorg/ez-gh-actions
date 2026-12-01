@@ -5735,6 +5735,7 @@ mod tests {
     #[test]
     fn blocked_peak_rss_collection_does_not_block_refill_or_start_another_poll() {
         let _env = TestEnv::new("blocked_peak_rss_collection");
+        *LAST_PEAK_RSS_POLL.lock().unwrap() = None;
         let test_dir = _env.path.parent().unwrap();
         let script = test_dir.join("fake-docker");
         let started = test_dir.join("stats-started");
@@ -5769,6 +5770,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(started.exists(), "fake docker stats did not start");
+        assert!(!spawn_peak_rss_poll(|| {}));
         poll_peak_rss(std::slice::from_ref(&container));
         std::fs::write(&release, "release").unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
