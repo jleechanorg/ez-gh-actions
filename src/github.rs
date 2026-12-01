@@ -1055,6 +1055,33 @@ struct JitRunner {
     id: u64,
 }
 
+#[derive(Debug)]
+pub(crate) struct RunnerNameConflict {
+    runner_name: String,
+    detail: String,
+}
+
+impl RunnerNameConflict {
+    pub(crate) fn new(runner_name: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            runner_name: runner_name.into(),
+            detail: detail.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for RunnerNameConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "runner registration name '{}' is occupied: {}",
+            self.runner_name, self.detail
+        )
+    }
+}
+
+impl std::error::Error for RunnerNameConflict {}
+
 /// Build the `gh api -X POST <path>` command that registers a JIT runner.
 /// Shared by `generate_jitconfig`'s first attempt and its 409-conflict
 /// self-heal retry, which otherwise built byte-identical argv independently.
@@ -1086,52 +1113,83 @@ pub fn generate_jitconfig(
         let stderr = String::from_utf8_lossy(&out.stderr);
         if stderr.contains("Already exists") || stderr.contains("already exists") {
             watchdog::ping();
-            if let Ok(runners) = list_runners(gh) {
-                if let Some(conflicting) = runners.iter().find(|r| r.name == name) {
-                    // Runner names are global across every host registered to
-                    // this org/repo, so a name collision may belong to a live
-                    // SIBLING host — blind-deleting it would deregister another
-                    // machine's runner. Distinguish same-host zombies (we own
-                    // the id via the slot file → reclaimable in any status) from
-                    // cross-host runners (only reclaimable when liveness proves
-                    // the runner is dead: offline AND not busy).
-                    if !runner_is_reclaimable(conflicting, owned_ids) {
-                        bail!(
-                            "gh api generate-jitconfig failed for {}: runner name '{}' is already \
-                             in use by an online/busy runner (id {}, status {}, busy {}) — it is \
-                             presumed to belong to a live sibling host and will not be deleted",
-                            gh.target,
-                            name,
-                            conflicting.id,
-                            conflicting.status,
-                            conflicting.busy
-                        );
-                    }
-                    eprintln!(
-                        "note: runner {} already exists (id {}) and is offline/idle, removing it first",
-                        name, conflicting.id
-                    );
-                    if remove_runner(gh, conflicting.id).is_ok() {
-                        watchdog::ping();
-                        let retry_out =
-                            run_gh_with_backoff(|| build_jitconfig_cmd(&path, name, labels))?;
-                        if retry_out.status.success() {
-                            let parsed: JitConfigResponse = serde_json::from_slice(&retry_out.stdout)
-                                .map_err(|err| {
-                                    log_gh_response(
-                                        "gh api generate-jitconfig retry response",
-                                        &retry_out
-                                    );
-                                    anyhow::anyhow!(
-                                        "unexpected generate-jitconfig response on self-heal retry: {err}"
-                                    )
-                                })?;
-                            watchdog::ping();
-                            return Ok((parsed.encoded_jit_config, parsed.runner.id));
-                        }
-                    }
+            let runners = list_runners(gh).context(
+                "failed to inspect runner registrations after a confirmed JIT name conflict",
+            )?;
+            if let Some(conflicting) = runners.iter().find(|r| r.name == name) {
+                // Runner names are global across every host registered to
+                // this org/repo, so a name collision may belong to a live
+                // SIBLING host — blind-deleting it would deregister another
+                // machine's runner. Distinguish same-host zombies (we own
+                // the id via the slot file → reclaimable in any status) from
+                // cross-host runners (only reclaimable when liveness proves
+                // the runner is dead: offline AND not busy).
+                if !runner_is_reclaimable(conflicting, owned_ids) {
+                    return Err(anyhow::Error::new(RunnerNameConflict::new(
+                        name,
+                        format!(
+                            "runner id {} reports status {} and busy {}; it was not deleted",
+                            conflicting.id, conflicting.status, conflicting.busy
+                        ),
+                    )));
                 }
+                eprintln!(
+                    "note: runner {} already exists (id {}) and is offline/idle, removing it first",
+                    name, conflicting.id
+                );
+                if let Err(error) = remove_runner(gh, conflicting.id) {
+                    if format!("{error:#}")
+                        .to_lowercase()
+                        .contains("currently running a job")
+                    {
+                        return Err(anyhow::Error::new(RunnerNameConflict::new(
+                            name,
+                            format!(
+                                "runner id {} became busy during guarded cleanup: {error:#}",
+                                conflicting.id
+                            ),
+                        )));
+                    }
+                    return Err(error).with_context(|| {
+                        format!(
+                            "failed to clear offline runner registration {} after JIT name conflict",
+                            conflicting.id
+                        )
+                    });
+                }
+                watchdog::ping();
+                let retry_out = run_gh_with_backoff(|| build_jitconfig_cmd(&path, name, labels))?;
+                if retry_out.status.success() {
+                    let parsed: JitConfigResponse = serde_json::from_slice(&retry_out.stdout)
+                        .map_err(|err| {
+                            log_gh_response("gh api generate-jitconfig retry response", &retry_out);
+                            anyhow::anyhow!(
+                                "unexpected generate-jitconfig response on self-heal retry: {err}"
+                            )
+                        })?;
+                    watchdog::ping();
+                    return Ok((parsed.encoded_jit_config, parsed.runner.id));
+                }
+                let retry_stderr = String::from_utf8_lossy(&retry_out.stderr);
+                if retry_stderr.contains("Already exists")
+                    || retry_stderr.contains("already exists")
+                {
+                    return Err(anyhow::Error::new(RunnerNameConflict::new(
+                        name,
+                        retry_stderr.trim().to_owned(),
+                    )));
+                }
+                log_gh_response("gh api generate-jitconfig self-heal retry", &retry_out);
+                bail!(
+                    "gh api generate-jitconfig self-heal retry failed for {}: {}",
+                    gh.target,
+                    retry_stderr
+                );
             }
+            return Err(anyhow::Error::new(RunnerNameConflict::new(
+                name,
+                stderr.trim().to_owned(),
+            )));
         }
         bail!(
             "gh api generate-jitconfig failed for {}: {}",
@@ -2754,6 +2812,91 @@ exit 0
         assert_eq!(runner_id, 456);
         assert_eq!(std::fs::read_to_string(counter).unwrap().trim(), "2");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn generate_jitconfig_classifies_name_conflicts_without_hiding_api_errors() {
+        for (case, runner_busy, cleanup_error, is_slot_conflict, calls_expected) in [
+            ("offline-busy", true, "", true, 2),
+            (
+                "cleanup-busy-lock",
+                false,
+                "gh: Runner ez-runner-c-1 is currently running a job and cannot be deleted. (HTTP 422)",
+                true,
+                3,
+            ),
+            (
+                "cleanup-permission",
+                false,
+                "gh: Resource not accessible by integration (HTTP 403)",
+                false,
+                3,
+            ),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "ezgha-fake-gh-jit-cleanup-{case}-{}-{}",
+                std::process::id(),
+                std::thread::current().name().unwrap_or("test")
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let calls = dir.join("calls");
+            let script = dir.join("fake-gh");
+            std::fs::write(
+                &script,
+                format!(
+                    r#"#!/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+printf '%s\n' "$*" >> '{calls}'
+case "$*" in
+  *generate-jitconfig*)
+    echo 'gh: Already exists - A runner with the name ez-runner-c-1 already exists. (HTTP 409)' >&2
+    exit 1
+    ;;
+  *--slurp*)
+    echo '[{{"total_count":1,"runners":[{{"id":658869,"name":"ez-runner-c-1","status":"offline","busy":{runner_busy}}}]}}]'
+    exit 0
+    ;;
+  *DELETE*)
+    echo '{cleanup_error}' >&2
+    exit 1
+    ;;
+esac
+exit 99
+"#,
+                    calls = calls.display(),
+                    runner_busy = runner_busy,
+                    cleanup_error = cleanup_error
+                ),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&script).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&script, perms).unwrap();
+            }
+
+            let _guard = with_gh_exe(script.to_str().unwrap());
+            let error = generate_jitconfig(
+                &org_cfg(),
+                "ez-runner-c-1",
+                &["self-hosted".into(), "ezgha".into()],
+                &std::collections::HashSet::new(),
+            )
+            .expect_err("the fake delete must fail");
+            assert_eq!(
+                error.downcast_ref::<RunnerNameConflict>().is_some(),
+                is_slot_conflict,
+                "wrong conflict classification for {case}: {error:#}"
+            );
+            let calls = std::fs::read_to_string(calls).unwrap();
+            assert_eq!(calls.lines().count(), calls_expected);
+            assert_eq!(calls.contains("DELETE"), calls_expected == 3);
+            drop(_guard);
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
