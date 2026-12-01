@@ -260,6 +260,16 @@ def _publish_repo_generation(repo, url, staging_root, generations_dir, active_di
         elif os.path.lexists(cg_path):
             os.unlink(cg_path)
 
+    try:
+        run_cmd(
+            ["git", "-C", gen_tmp, "fsck", "--connectivity-only", "--no-dangling", "--no-reflogs"],
+            timeout=300,
+            env=GIT_SANITARY_ENV,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        shutil.rmtree(gen_tmp, ignore_errors=True)
+        raise RuntimeError(f"refusing to publish unverified mirror generation for {repo}") from exc
+
     for marker_name in ("SEED_SHA", "MAIN_SHA"):
         with open(os.path.join(gen_tmp, marker_name), "w", encoding="utf-8") as fh:
             fh.write(f"{seed_sha}\n")
