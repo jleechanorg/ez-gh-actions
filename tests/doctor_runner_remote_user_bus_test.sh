@@ -157,6 +157,7 @@ missing_state=$(
   export PATH
   REMOTE_DOCKER_HOST_CACHE="" REMOTE_DOCKER_HOST_CACHED_FOR=""
   bad() { :; }
+  warn() { :; }
   eval "$FUNCTIONS"
   probe_slot_state linux-host case-slot || [ "$?" -eq 2 ]
 )
