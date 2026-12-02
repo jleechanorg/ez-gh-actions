@@ -81,6 +81,7 @@ jobs:
           bash tests/cleanup_stuck_runs_unschedulable_test.sh
           bash tests/cleanup_stuck_runs_ghost_test.sh
           bash tests/trim_queued_runs_test.sh
+          python3 tests/trim_pr_lifecycle_test.py
           bash tests/trim_queued_runs_bounded_pass_test.sh
           bash tests/trim_queued_runs_ghost_test.sh
           bash tests/trim_queued_runs_progress_test.sh

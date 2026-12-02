@@ -4,22 +4,10 @@
 <!--
   org.jleechanorg.ezgha-queue-trimmer
 
-  Purpose:
-    Runs scripts/trim-queued-runs.sh every 900s (15 minutes) to cancel
-    redundant or stale queued GitHub Actions runs across target repos
-    (jleechanorg/worldarchitect.ai and jleechanorg/ez-gh-actions).
-
-  Trimming criteria:
-    1. Unmodified PRs: PR last commit/activity is older than 1.5 hours.
-    2. Draft PRs: PR is in DRAFT state.
-    3. Superseded commits: branch HEAD has moved past the run's commit.
-
-  Safety invariants:
-    - Deploy workflows (deploy-production, auto-deploy-dev) are strictly protected.
-    - Runs on main/master branches are strictly protected.
-    - In-progress runs are never touched.
-    - Status is rechecked immediately before cancel to prevent races with runner pickups.
-    - Verifies cancellation and falls back to force-cancel if a run stays queued.
+  Every 15 minutes, cancel active CI runs tied to closed or merged PRs,
+  or to open PRs last updated more than one hour ago. Production and
+  automatic dev deployments are protected. Recheck each run and its PR
+  before cancelling.
 -->
 <dict>
     <key>Label</key>
@@ -32,8 +20,9 @@
              behaviour relative to the deployed copy. -->
         <string>@SCRIPTS_DIR@/trim-queued-runs.sh</string>
         <string>--apply</string>
+        <string>--pr-lifecycle</string>
         <string>--min-pr-age-hours</string>
-        <string>1.5</string>
+        <string>1</string>
     </array>
 
     <key>WorkingDirectory</key>
@@ -46,7 +35,7 @@
         <key>PATH</key>
         <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:@HOME@/.local/bin</string>
         <key>MIN_PR_AGE_HOURS</key>
-        <string>1.5</string>
+        <string>1</string>
         <!-- Ghost-run suspension record (AGENTS.md: a parked/suspended state must be
              DECLARED, never inferred). Set to the owning bead id so known, unmovable
              zero-job queued runs are counted rather than failing the pass forever.

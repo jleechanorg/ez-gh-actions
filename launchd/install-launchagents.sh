@@ -271,6 +271,11 @@ install_scripts() {
     echo "cache-warm payload installed: ${SCRIPTS_DIR}"
     return
   fi
+  if [[ "$label_filter" == "org.jleechanorg.ezgha-queue-trimmer" ]]; then
+    install -m 0755 "${REPO_PATH}/scripts/trim-queued-runs.sh" "${SCRIPTS_DIR}/trim-queued-runs.sh"
+    install -m 0755 "${REPO_PATH}/scripts/trim_queued_runs.py" "${SCRIPTS_DIR}/trim_queued_runs.py"
+    return
+  fi
   # *.sh entry points plus *.py helpers they shell out to as siblings (e.g.
   # refresh_gh_app_token.sh -> mint_gh_app_token.py) — both must land in the
   # same flat directory so sibling-relative lookups keep working post-install.
