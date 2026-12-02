@@ -20,7 +20,10 @@ NEVER_CANCEL_PATHS = {
 
 def gh_cmd(args):
     cmd = ["gh"] + args
-    return subprocess.check_output(cmd, stderr=subprocess.STDOUT)
+    return subprocess.check_output(
+        cmd, stderr=subprocess.STDOUT,
+        timeout=20 if os.environ.get("TRIM_PR_LIFECYCLE") == "1" else None,
+    )
 
 def gh_json(args):
     raw = gh_cmd(args)
@@ -77,13 +80,110 @@ def jobs_total(rid):
     _jobs_cache[rid] = n
     return n
 
-def list_queued_runs():
+# Restrict this policy to the launchd opt-in so manual and Linux callers keep
+# their existing queue-only policy.
+pr_lifecycle = os.environ.get("TRIM_PR_LIFECYCLE") == "1"
+active_statuses = ("queued", "in_progress", "waiting", "pending", "requested")
+PR_CLEANUP_WORKFLOW = ".github/workflows/pr-cleanup.yml"
+pr_fields = "number state updatedAt headRefName headRepository{databaseId}"
+
+
+def pr_graphql(selection):
+    owner, name = repo.split("/", 1)
+    query = (
+        f"query {{repository(owner:{json.dumps(owner)},name:{json.dumps(name)})"
+        f"{{databaseId {selection}}}}}"
+    )
+    # The runner App can read and cancel Actions runs. It cannot read PR
+    # metadata through the same credential. Use the installed gh user login.
+    env = os.environ.copy()
+    env.pop("GH_TOKEN", None)
+    env.pop("GITHUB_TOKEN", None)
+    raw = subprocess.check_output(
+        ["gh", "api", "graphql", "-f", f"query={query}"],
+        env=env, stderr=subprocess.STDOUT, timeout=20,
+    )
+    return json.loads(raw)["data"]["repository"]
+
+
+def lifecycle_reason(run):
+    if (run.get("status") not in active_statuses
+            or run.get("event") not in ("pull_request", "pull_request_target")
+            or run.get("path", "").split("@", 1)[0] in (NEVER_CANCEL_PATHS | {PR_CLEANUP_WORKFLOW})):
+        return None
+    repo_id = (run.get("repository") or {}).get("id")
+    if not repo_id:
+        return None
+    pointers = run.get("pull_requests") or []
+    if len(pointers) == 1:
+        pointer = pointers[0]
+        if ((pointer.get("base") or {}).get("repo") or {}).get("id") != repo_id:
+            return None
+        number = pointer.get("number")
+        if type(number) is not int:
+            return None
+        data = pr_graphql(f"pullRequest(number:{number}){{{pr_fields}}}")
+        pr = (data or {}).get("pullRequest")
+        if not pr or pr.get("number") != number:
+            return None
+        head_id = ((pointer.get("head") or {}).get("repo") or {}).get("id")
+        if pr.get("state") == "OPEN" and (
+                not head_id or (pr.get("headRepository") or {}).get("databaseId") != head_id):
+            return None
+    elif not pointers and run.get("event") == "pull_request":
+        head_id = (run.get("head_repository") or {}).get("id")
+        sha = run.get("head_sha")
+        branch = run.get("head_branch")
+        if not head_id or not branch or not sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            return None
+        data = pr_graphql(
+            f"object(expression:{json.dumps(sha)}){{... on Commit{{associatedPullRequests(first:50)"
+            f"{{pageInfo{{hasNextPage}} nodes{{{pr_fields} baseRepository{{databaseId}}}}}}}}}}"
+        )
+        associated = ((data or {}).get("object") or {}).get("associatedPullRequests")
+        if not associated or associated["pageInfo"]["hasNextPage"]:
+            return None
+        matches = [
+            pr for pr in associated["nodes"]
+            if pr and (pr.get("baseRepository") or {}).get("databaseId") == repo_id
+            and (pr.get("headRepository") or {}).get("databaseId") == head_id
+            and pr.get("headRefName") == branch
+        ]
+        if len(matches) != 1:
+            return None
+        pr = matches[0]
+    else:
+        return None
+    if data["databaseId"] != repo_id:
+        return None
+    if pr.get("state") in {"CLOSED", "MERGED"}:
+        return pr["number"], pr["state"]
+    updated = pr.get("updatedAt")
+    if pr.get("state") == "OPEN" and updated:
+        pr_updated = datetime.datetime.fromisoformat(updated.replace("Z", "+00:00"))
+        if (now - pr_updated).total_seconds() > min_pr_age_hours * 3600:
+            return pr["number"], "inactive"
+    return None
+
+
+def current_lifecycle_match(run, expected):
+    fresh = gh_json(["api", f"repos/{repo}/actions/runs/{run['id']}"])
+    return (
+        fresh.get("id") == run["id"]
+        and (fresh.get("run_attempt"), fresh.get("head_sha")) ==
+            (run.get("run_attempt"), run.get("head_sha"))
+        and lifecycle_reason(fresh) == expected
+    )
+
+
+def list_runs(status):
     runs = []
     page = 1
-    while page <= 3:
+    page_limit = 10 if pr_lifecycle else 3
+    while page <= page_limit:
         try:
             data = gh_json([
-                "api", f"repos/{repo}/actions/runs?status=queued&per_page=100&page={page}"
+                "api", f"repos/{repo}/actions/runs?status={status}&per_page=100&page={page}"
             ])
         except subprocess.CalledProcessError as e:
             if is_rate_limited(e):
@@ -91,22 +191,28 @@ def list_queued_runs():
                 time.sleep(60)
                 try:
                     data = gh_json([
-                        "api", f"repos/{repo}/actions/runs?status=queued&per_page=100&page={page}"
+                        "api", f"repos/{repo}/actions/runs?status={status}&per_page=100&page={page}"
                     ])
                 except subprocess.CalledProcessError as e2:
                     if is_rate_limited(e2):
                         print("SKIP: /actions/runs rate-limited after backoff — skipping repo tick")
+                        if pr_lifecycle:
+                            raise
                         return []
                     raise
             else:
+                if pr_lifecycle:
+                    print(f"FAIL listing {status} runs: {(e.output or b'').decode(errors='replace')[-300:].strip()}")
                 raise
         batch = data.get("workflow_runs", []) if data else []
         if not batch:
             break
         runs.extend(batch)
-        if len(batch) < 100:
+        if len(batch) < 100 or (pr_lifecycle and len(runs) >= data.get("total_count", float("inf"))):
             break
         page += 1
+    if pr_lifecycle and page > page_limit:
+        raise RuntimeError(f"incomplete {status} run inventory for {repo}")
     return runs
 
 def get_remote_head(branch):
@@ -139,26 +245,32 @@ def cancel_run(rid):
 def force_cancel_run(rid):
     gh_cmd(["api", "-X", "POST", f"repos/{repo}/actions/runs/{rid}/force-cancel"])
 
-def verify_and_force_cancel(rid):
+def verify_and_force_cancel(rid, run, reason):
+    if pr_lifecycle:
+        if jobs_total(rid) > 0 and current_lifecycle_match(run, reason):
+            force_cancel_run(rid)
+            return True
+        return False
     if verify_wait_s > 0:
         time.sleep(verify_wait_s)
-    status = run_status(rid)
-    if status == "queued":
+    if run_status(rid) == "queued":
         force_cancel_run(rid)
         return True
     return False
 
 now = datetime.datetime.now(datetime.timezone.utc)
-all_queued = list_queued_runs()
+statuses = active_statuses if pr_lifecycle else ("queued",)
+all_queued = list({run["id"]: run for status in statuses for run in list_runs(status)}.values())
 eligible_runs = [r for r in all_queued if r.get("path") not in NEVER_CANCEL_PATHS]
 
-print(f"scan: repo={repo} queued_total={len(all_queued)} eligible={len(eligible_runs)} mode={'dry-run' if dry else 'apply'}")
+print(f"scan: repo={repo} {'active_total' if pr_lifecycle else 'queued_total'}={len(all_queued)} eligible={len(eligible_runs)} mode={'dry-run' if dry else 'apply'}")
 
 if not eligible_runs:
     sys.exit(0)
 
 # Pre-fetch PR and remote HEAD info per branch to minimize API calls
-branches = sorted(list(set(r.get("head_branch") for r in eligible_runs if r.get("head_branch"))))
+legacy_runs = [] if pr_lifecycle else eligible_runs
+branches = sorted(list(set(r.get("head_branch") for r in legacy_runs if r.get("head_branch"))))
 branch_info = {}
 commit_dates = {}
 
@@ -179,7 +291,7 @@ for b in branches:
 
 # Find newest queued ios-testflight run on main/master to avoid cancelling the current candidate
 newest_testflight_main_id = {}
-for r in eligible_runs:
+for r in legacy_runs:
     if (r.get("path") == ".github/workflows/ios-testflight.yml" and
             r.get("head_branch") in ("main", "master") and
             r.get("event", "push") == "push"):
@@ -190,7 +302,7 @@ for r in eligible_runs:
 
 candidates = []
 
-for r in eligible_runs:
+for r in legacy_runs:
     b = r.get("head_branch")
     if not b:
         continue
@@ -250,15 +362,28 @@ for r in eligible_runs:
             candidates.append((r, f"unmodified_pr (PR #{pr['number']} last code/update was {age_hours:.1f}h ago >= {min_pr_age_hours:g}h)"))
             continue
 
+lookup_failures = 0
+if pr_lifecycle:
+    for run in eligible_runs:
+        try:
+            policy_match = lifecycle_reason(run)
+        except (subprocess.SubprocessError, ValueError, KeyError, TypeError) as err:
+            lookup_failures += 1
+            print(f"FAIL PR lookup {run['id']}: {err}")
+            continue
+        if policy_match:
+            candidates.append((run, policy_match))
+
 print(f"candidates_identified: {len(candidates)}")
 
 cancelled = 0
-failed = 0
+failed = lookup_failures
 skipped_non_queued = 0
 ghost = 0
 ghost_ids = []          # capped display list
 ghost_id_set = set()    # DISTINCT ids drive the escalation bound
 ghost_ages = []
+pending_verification = []
 
 for r, reason in candidates:
     rid = r["id"]
@@ -270,22 +395,36 @@ for r, reason in candidates:
         print(f"[dry-run] would cancel {rid} ({name}) on branch '{b}': {reason} — {url}")
         continue
 
-    # Recheck status to guard against race with worker pickup
-    try:
-        cur_status = run_status(rid)
-        if cur_status != "queued":
-            skipped_non_queued += 1
-            print(f"skipped {rid}: no longer queued (now {cur_status})")
+    if pr_lifecycle:
+        try:
+            if not current_lifecycle_match(r, reason):
+                skipped_non_queued += 1
+                print(f"skipped {rid}: run or PR eligibility changed")
+                continue
+        except (subprocess.SubprocessError, ValueError, KeyError, TypeError) as err:
+            failed += 1
+            print(f"FAIL recheck {rid}: {err}")
             continue
-    except subprocess.CalledProcessError:
-        pass
+
+    # Recheck status to guard against race with worker pickup
+    if not pr_lifecycle:
+        try:
+            cur_status = run_status(rid)
+            if cur_status != "queued":
+                skipped_non_queued += 1
+                print(f"skipped {rid}: no longer queued (now {cur_status})")
+                continue
+        except subprocess.CalledProcessError:
+            pass
 
     try:
         cancel_run(rid)
         cancelled += 1
         print(f"cancelled {rid} ({name}) on branch '{b}': {reason} — {url}")
         try:
-            if verify_and_force_cancel(rid):
+            if pr_lifecycle:
+                pending_verification.append((r, reason))
+            elif verify_and_force_cancel(rid, r, reason):
                 print(f"force-cancelled {rid}: survived plain cancel")
         except subprocess.CalledProcessError as e:
             failed += 1
@@ -294,7 +433,16 @@ for r, reason in candidates:
             failed += 1
             print(f"FAIL verify/force-cancel {rid}: {e}")
     except subprocess.CalledProcessError as e:
-        if is_ghost_rejection(e) and jobs_total(rid) == 0:
+        failed_status = None
+        if pr_lifecycle:
+            try:
+                failed_status = run_status(rid)
+                if failed_status == "completed":
+                    print(f"skipped {rid}: completed before cancellation")
+                    continue
+            except subprocess.SubprocessError:
+                pass
+        if is_ghost_rejection(e) and (not pr_lifecycle or failed_status == "queued") and jobs_total(rid) == 0:
             ghost += 1
             ghost_id_set.add(rid)
             if len(ghost_ids) < GHOST_ID_CAP:
@@ -311,6 +459,17 @@ for r, reason in candidates:
             failed += 1
             print(f"FAIL cancel {rid}: {(e.output or b'').decode()[:120]}")
     time.sleep(0.35)
+
+# Give the last soft cancellation its full grace period once per repo.
+if pending_verification and verify_wait_s > 0:
+    time.sleep(verify_wait_s)
+for run, reason in pending_verification:
+    try:
+        if verify_and_force_cancel(run["id"], run, reason):
+            print(f"force-cancelled {run['id']}: survived plain cancel")
+    except (subprocess.SubprocessError, ValueError, KeyError, TypeError) as err:
+        failed += 1
+        print(f"FAIL verify/force-cancel {run['id']}: {err}")
 
 print(f"summary: candidates={len(candidates)} cancelled={cancelled} failed={failed} ghost={ghost} skipped_non_queued={skipped_non_queued} dry_run={dry}")
 if ghost:

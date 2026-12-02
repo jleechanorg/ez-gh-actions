@@ -6,7 +6,9 @@
 #   2. PR is in DRAFT state (drafts should not block ready PRs).
 #   3. Superseded commit: remote branch HEAD has advanced past the run's commit.
 #
-# Safety invariants:
+# With --pr-lifecycle, scan active and queued PR runs. Cancel if the PR is
+# closed, merged, or last updated before the configured cutoff.
+# Legacy mode safety invariants:
 #   - In-progress runs are NEVER touched.
 #   - Deploy workflows (deploy-production, auto-deploy-dev) are NEVER touched.
 #   - Status is rechecked immediately before cancellation to prevent races.
@@ -45,6 +47,7 @@ TRIM_DRAFTS="${TRIM_DRAFTS:-1}"
 TRIM_SUPERSEDED="${TRIM_SUPERSEDED:-1}"
 CANCEL_VERIFY_WAIT_S="${CANCEL_VERIFY_WAIT_S:-10}"
 DRY_RUN=1
+TRIM_PR_LIFECYCLE=0
 
 usage() {
   sed -n '2,24p' "$0"
@@ -52,6 +55,10 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --pr-lifecycle)
+      TRIM_PR_LIFECYCLE=1
+      shift
+      ;;
     --apply)
       DRY_RUN=0
       shift
@@ -101,7 +108,7 @@ if ! command -v gh >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
   exit 2
 fi
 
-export MIN_PR_AGE_HOURS TRIM_DRAFTS TRIM_SUPERSEDED CANCEL_VERIFY_WAIT_S DRY_RUN
+export TRIM_PR_LIFECYCLE MIN_PR_AGE_HOURS TRIM_DRAFTS TRIM_SUPERSEDED CANCEL_VERIFY_WAIT_S DRY_RUN
 
 # ── Bounded per-repo pass (bead jleechan-queue-trimmer-heredoc-deadlock) ─────
 # The original shape was `python3 -u <<'PY' ... PY 2>&1 | sed ...`. A heredoc
