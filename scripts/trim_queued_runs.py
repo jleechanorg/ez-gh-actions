@@ -428,14 +428,16 @@ for r, reason in candidates:
             failed += 1
             print(f"FAIL verify/force-cancel {rid}: {e}")
     except subprocess.CalledProcessError as e:
+        failed_status = None
         if pr_lifecycle:
             try:
-                if run_status(rid) == "completed":
+                failed_status = run_status(rid)
+                if failed_status == "completed":
                     print(f"skipped {rid}: completed before cancellation")
                     continue
             except subprocess.SubprocessError:
                 pass
-        if is_ghost_rejection(e) and jobs_total(rid) == 0:
+        if is_ghost_rejection(e) and (not pr_lifecycle or failed_status == "queued") and jobs_total(rid) == 0:
             ghost += 1
             ghost_id_set.add(rid)
             if len(ghost_ids) < GHOST_ID_CAP:
