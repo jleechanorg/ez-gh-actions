@@ -20,7 +20,10 @@ NEVER_CANCEL_PATHS = {
 
 def gh_cmd(args):
     cmd = ["gh"] + args
-    return subprocess.check_output(cmd, stderr=subprocess.STDOUT)
+    return subprocess.check_output(
+        cmd, stderr=subprocess.STDOUT,
+        timeout=20 if os.environ.get("TRIM_PR_LIFECYCLE") == "1" else None,
+    )
 
 def gh_json(args):
     raw = gh_cmd(args)
@@ -198,6 +201,8 @@ def list_runs(status):
                         return []
                     raise
             else:
+                if pr_lifecycle:
+                    print(f"FAIL listing {status} runs: {(e.output or b'').decode(errors='replace')[-300:].strip()}")
                 raise
         batch = data.get("workflow_runs", []) if data else []
         if not batch:
