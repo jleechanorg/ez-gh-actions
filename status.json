@@ -11,20 +11,20 @@
   "fleets": {
     "linux": {
       "disk": {
-        "status": "healthy"
+        "status": "critical"
       },
       "fleet": {
         "configured": 20,
         "cycling": 0,
-        "down": 0,
+        "down": 2,
         "executing": 0,
-        "idle": 20,
-        "reserved": 20
+        "idle": 18,
+        "reserved": 18
       },
       "parked": false,
       "parked_reason": null,
       "parked_slots": 0,
-      "pause_reason": null,
+      "pause_reason": "disk_floor_paused",
       "slots": [
         {
           "elapsed_minutes": null,
@@ -68,10 +68,10 @@
         },
         {
           "elapsed_minutes": null,
-          "phase_badge": null,
+          "phase_badge": "disk_floor_paused",
           "slot": 6,
           "slot_id": "linux-6",
-          "state": "IDLE",
+          "state": "DOWN",
           "workflow_category": null
         },
         {
@@ -148,10 +148,10 @@
         },
         {
           "elapsed_minutes": null,
-          "phase_badge": null,
+          "phase_badge": "disk_floor_paused",
           "slot": 16,
           "slot_id": "linux-16",
-          "state": "IDLE",
+          "state": "DOWN",
           "workflow_category": null
         },
         {
@@ -262,7 +262,7 @@
       "total_non_skipped_runs": 59
     },
     "cohort": "success",
-    "generated_at": "2026-12-03T15:22:16Z",
+    "generated_at": "2026-12-03T15:33:23Z",
     "ok": true,
     "overall": {
       "e2e": {
@@ -714,8 +714,8 @@
       }
     ]
   },
-  "observed_at": "2026-12-03T15:22:12Z",
-  "published_at": "2026-12-03T15:22:14Z",
+  "observed_at": "2026-12-03T15:32:49Z",
+  "published_at": "2026-12-03T15:33:21Z",
   "queue": {
     "fresh": 0,
     "ghosts": 0,
@@ -743,10 +743,10 @@
     "available_pools": 1,
     "configured_slots": 20,
     "cycling_slots": 0,
-    "down_slots": 0,
-    "explanation": "0 active GitHub workflow runs | 0 occupied local runner slots; 0 fresh queued / 0 inert ghosts.",
+    "down_slots": 2,
+    "explanation": "0 active GitHub workflow runs | 0 occupied local runner slots; 2 down; 0 fresh queued / 0 inert ghosts.",
     "fresh_queued_runs": 0,
-    "idle_slots": 20,
+    "idle_slots": 18,
     "inert_ghosts": 0,
     "parked_slots": 0
   },
