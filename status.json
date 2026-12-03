@@ -16,10 +16,10 @@
       "fleet": {
         "configured": 20,
         "cycling": 0,
-        "down": 1,
+        "down": 0,
         "executing": 0,
-        "idle": 19,
-        "reserved": 19
+        "idle": 20,
+        "reserved": 20
       },
       "parked": false,
       "parked_reason": null,
@@ -31,7 +31,7 @@
           "phase_badge": null,
           "slot": 1,
           "slot_id": "linux-1",
-          "state": "DOWN",
+          "state": "IDLE",
           "workflow_category": null
         },
         {
@@ -262,7 +262,7 @@
       "total_non_skipped_runs": 56
     },
     "cohort": "success",
-    "generated_at": "2026-12-03T09:09:14Z",
+    "generated_at": "2026-12-03T09:19:49Z",
     "ok": true,
     "overall": {
       "e2e": {
@@ -714,8 +714,8 @@
       }
     ]
   },
-  "observed_at": "2026-12-03T09:08:41Z",
-  "published_at": "2026-12-03T09:09:12Z",
+  "observed_at": "2026-12-03T09:19:45Z",
+  "published_at": "2026-12-03T09:19:47Z",
   "queue": {
     "fresh": 0,
     "ghosts": 0,
@@ -743,10 +743,10 @@
     "available_pools": 1,
     "configured_slots": 20,
     "cycling_slots": 0,
-    "down_slots": 1,
-    "explanation": "1 active GitHub workflow runs | 0 occupied local runner slots; 1 down; 0 fresh queued / 0 inert ghosts.",
+    "down_slots": 0,
+    "explanation": "1 active GitHub workflow runs | 0 occupied local runner slots; 0 fresh queued / 0 inert ghosts.",
     "fresh_queued_runs": 0,
-    "idle_slots": 19,
+    "idle_slots": 20,
     "inert_ghosts": 0,
     "parked_slots": 0
   },
