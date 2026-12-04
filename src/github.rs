@@ -2771,6 +2771,74 @@ exit 0
     }
 
     #[test]
+    fn generate_jitconfig_conflict_recovery_retains_configured_runner_group() {
+        let dir = unique_fake_gh_dir("jit-group-conflict");
+        let calls = dir.join("calls");
+        let posts = dir.join("post-count");
+        let script = write_fake_gh_script(
+            &dir,
+            &format!(
+                r#"#!/bin/sh
+set -eu
+args="$*"
+printf '%s\n' "$args" >> '{calls}'
+case " $args " in
+  *" -X POST orgs/jleechanorg/actions/runners/generate-jitconfig "*)
+    case " $args " in
+      *" runner_group_id=42 "*) ;;
+      *) echo "unexpected runner group in JIT request: $args" >&2; exit 2 ;;
+    esac
+    count=0
+    if [ -f '{posts}' ]; then count=$(cat '{posts}'); fi
+    count=$((count + 1))
+    printf '%s\n' "$count" > '{posts}'
+    if [ "$count" -eq 1 ]; then
+      echo 'runner name already exists (HTTP 409)' >&2
+      exit 1
+    fi
+    printf '%s\n' '{{"encoded_jit_config":"retry-config","runner":{{"id":987,"name":"ez-runner-c-isolated-1"}}}}'
+    ;;
+  *" --paginate --slurp orgs/jleechanorg/actions/runners?per_page=100 "*)
+    printf '%s\n' '[{{"total_count":1,"runners":[{{"id":777,"name":"ez-runner-c-isolated-1","status":"offline","busy":false}}]}}]'
+    ;;
+  *" -X DELETE orgs/jleechanorg/actions/runners/777 "*)
+    ;;
+  *) echo "unexpected fake-gh call: $args" >&2; exit 3 ;;
+esac
+"#,
+                calls = calls.display(),
+                posts = posts.display(),
+            ),
+        );
+        let _guard = with_gh_exe(script.to_str().unwrap());
+        let mut gh = org_cfg();
+        gh.runner_group_id = std::num::NonZeroU64::new(42);
+
+        let (jit, runner_id) = generate_jitconfig(
+            &gh,
+            "ez-runner-c-isolated-1",
+            &["self-hosted".into(), "cmux-namespace-canary".into()],
+            &std::collections::HashSet::new(),
+        )
+        .unwrap();
+
+        assert_eq!(jit, "retry-config");
+        assert_eq!(runner_id, 987);
+        assert_eq!(std::fs::read_to_string(&posts).unwrap().trim(), "2");
+        let calls = std::fs::read_to_string(&calls).unwrap();
+        let calls: Vec<&str> = calls.lines().collect();
+        assert_eq!(calls.len(), 4, "calls: {calls:#?}");
+        assert!(calls[0].contains("-X POST orgs/jleechanorg/actions/runners/generate-jitconfig"));
+        assert!(calls[1].contains("--paginate --slurp orgs/jleechanorg/actions/runners"));
+        assert!(calls[2].contains("-X DELETE orgs/jleechanorg/actions/runners/777"));
+        assert!(calls[3].contains("-X POST orgs/jleechanorg/actions/runners/generate-jitconfig"));
+        assert!(calls[0].contains("runner_group_id=42"));
+        assert!(calls[3].contains("runner_group_id=42"));
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn remove_runner_until_succeeds_via_fake_gh() {
         // Happy path: a bounded delete that the (faked) gh accepts returns Ok.
         // Hermetic — uses a fake gh stub, never the real network.
