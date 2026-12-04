@@ -262,19 +262,19 @@
       "total_non_skipped_runs": 58
     },
     "cohort": "success",
-    "generated_at": "2026-12-04T14:51:35Z",
+    "generated_at": "2026-12-04T15:02:10Z",
     "ok": true,
     "overall": {
       "e2e": {
-        "avg_s": 37.87,
+        "avg_s": 38.62,
         "max_s": 365.0,
         "n": 47,
-        "p50_s": 18.0,
+        "p50_s": 19.0,
         "p90_s": 83.4,
         "p99_s": 251.84
       },
       "execution": {
-        "avg_s": 181.15,
+        "avg_s": 180.0,
         "max_s": 2084.0,
         "n": 40,
         "p50_s": 33.0,
@@ -350,20 +350,20 @@
       },
       {
         "e2e": {
-          "avg_s": 75.55,
+          "avg_s": 73.58,
           "max_s": 119.0,
-          "n": 11,
-          "p50_s": 75.0,
-          "p90_s": 102.0,
-          "p99_s": 117.3
+          "n": 12,
+          "p50_s": 73.5,
+          "p90_s": 101.5,
+          "p99_s": 117.13
         },
         "execution": {
-          "avg_s": 75.62,
+          "avg_s": 69.88,
           "max_s": 115.0,
           "n": 8,
-          "p50_s": 70.5,
-          "p90_s": 99.6,
-          "p99_s": 113.46
+          "p50_s": 69.0,
+          "p90_s": 96.8,
+          "p99_s": 113.18
         },
         "queue_wait": {
           "avg_s": 2.12,
@@ -490,35 +490,7 @@
       },
       {
         "e2e": {
-          "avg_s": 15.0,
-          "max_s": 15.0,
-          "n": 1,
-          "p50_s": 15.0,
-          "p90_s": 15.0,
-          "p99_s": 15.0
-        },
-        "execution": {
-          "avg_s": null,
-          "max_s": null,
-          "n": 0,
-          "p50_s": null,
-          "p90_s": null,
-          "p99_s": null
-        },
-        "queue_wait": {
-          "avg_s": null,
-          "max_s": null,
-          "n": 0,
-          "p50_s": null,
-          "p90_s": null,
-          "p99_s": null
-        },
-        "repo": "repo-1",
-        "workflow": "workflow-8"
-      },
-      {
-        "e2e": {
-          "avg_s": 11.33,
+          "avg_s": 11.17,
           "max_s": 21.0,
           "n": 12,
           "p50_s": 10.0,
@@ -542,7 +514,7 @@
           "p99_s": 10.37
         },
         "repo": "repo-1",
-        "workflow": "workflow-9"
+        "workflow": "workflow-8"
       },
       {
         "e2e": {
@@ -570,12 +542,12 @@
           "p99_s": null
         },
         "repo": "repo-2",
-        "workflow": "workflow-10"
+        "workflow": "workflow-9"
       }
     ]
   },
-  "observed_at": "2026-12-04T14:51:32Z",
-  "published_at": "2026-12-04T14:51:33Z",
+  "observed_at": "2026-12-04T15:02:07Z",
+  "published_at": "2026-12-04T15:02:08Z",
   "queue": {
     "fresh": 0,
     "ghosts": 0,
