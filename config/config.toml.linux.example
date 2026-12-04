@@ -5,6 +5,9 @@ version = 1
 [github]
 scope = "org"
 target = "jleechanorg"
+# GitHub organization runner group ID for JIT registrations. Omit to use the
+# Default group (ID 1). Set only to an existing group ID authorized for this org.
+# runner_group_id = 123
 
 [runner]
 name_prefix = "ez-runner-c"

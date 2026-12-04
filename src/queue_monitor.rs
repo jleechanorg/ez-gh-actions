@@ -1566,6 +1566,7 @@ fn fetch_fleet_runner_stats(deadline: Instant) -> Result<FleetRunnerStats> {
     let gh = GithubConfig {
         scope: Scope::Org,
         target: FLEET_ORG.into(),
+        runner_group_id: None,
     };
     Ok(fleet_runner_stats(github::list_runners_until(
         &gh, deadline,

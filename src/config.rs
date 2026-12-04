@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use crate::platform::Platform;
@@ -278,6 +279,10 @@ pub struct GithubConfig {
     pub scope: Scope,
     /// "owner/repo" for repo scope, "org" for org scope.
     pub target: String,
+    /// GitHub runner group ID used for JIT registration. Defaults to the
+    /// GitHub-managed Default group (ID 1) when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_group_id: Option<NonZeroU64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -737,7 +742,11 @@ impl Config {
         Config {
             version: 1,
             state_dir: None,
-            github: GithubConfig { scope, target },
+            github: GithubConfig {
+                scope,
+                target,
+                runner_group_id: None,
+            },
             runner: RunnerConfig {
                 labels: vec!["self-hosted".into(), "ezgha".into()],
                 count: 1,
@@ -1242,6 +1251,31 @@ fn is_owner_repo(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_runner_group_defaults_when_omitted() {
+        let config: GithubConfig = toml::from_str("scope = 'org'\ntarget = 'jleechanorg'\n")
+            .expect("legacy GitHub config parses without a runner group ID");
+
+        assert_eq!(config.runner_group_id, None);
+    }
+
+    #[test]
+    fn github_runner_group_accepts_positive_id() {
+        let config: GithubConfig =
+            toml::from_str("scope = 'org'\ntarget = 'jleechanorg'\nrunner_group_id = 42\n")
+                .expect("positive runner group ID parses");
+
+        assert_eq!(config.runner_group_id, NonZeroU64::new(42));
+    }
+
+    #[test]
+    fn github_runner_group_rejects_zero() {
+        assert!(toml::from_str::<GithubConfig>(
+            "scope = 'org'\ntarget = 'jleechanorg'\nrunner_group_id = 0\n"
+        )
+        .is_err());
+    }
 
     #[test]
     fn serve_tick_defaults_to_30s_when_absent() {
