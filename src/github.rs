@@ -1058,10 +1058,16 @@ struct JitRunner {
 /// Build the `gh api -X POST <path>` command that registers a JIT runner.
 /// Shared by `generate_jitconfig`'s first attempt and its 409-conflict
 /// self-heal retry, which otherwise built byte-identical argv independently.
-fn build_jitconfig_cmd(path: &str, name: &str, labels: &[String]) -> Command {
+fn build_jitconfig_cmd(
+    path: &str,
+    name: &str,
+    labels: &[String],
+    runner_group_id: Option<std::num::NonZeroU64>,
+) -> Command {
     let mut cmd = gh_command();
     cmd.args(["api", "-X", "POST", path, "-f", &format!("name={name}")]);
-    cmd.args(["-F", "runner_group_id=1"]);
+    let runner_group_id = runner_group_id.map_or(1, std::num::NonZeroU64::get);
+    cmd.args(["-F", &format!("runner_group_id={runner_group_id}")]);
     for label in labels {
         cmd.args(["-f", &format!("labels[]={label}")]);
     }
@@ -1078,7 +1084,7 @@ pub fn generate_jitconfig(
     owned_ids: &std::collections::HashSet<u64>,
 ) -> Result<(String, u64)> {
     let path = jitconfig_path(gh);
-    let out = run_gh_with_backoff(|| build_jitconfig_cmd(&path, name, labels))
+    let out = run_gh_with_backoff(|| build_jitconfig_cmd(&path, name, labels, gh.runner_group_id))
         .context("failed to run `gh api` — is the gh CLI installed?")?;
     watchdog::ping();
     if !out.status.success() {
@@ -1113,8 +1119,9 @@ pub fn generate_jitconfig(
                     );
                     if remove_runner(gh, conflicting.id).is_ok() {
                         watchdog::ping();
-                        let retry_out =
-                            run_gh_with_backoff(|| build_jitconfig_cmd(&path, name, labels))?;
+                        let retry_out = run_gh_with_backoff(|| {
+                            build_jitconfig_cmd(&path, name, labels, gh.runner_group_id)
+                        })?;
                         if retry_out.status.success() {
                             let parsed: JitConfigResponse = serde_json::from_slice(&retry_out.stdout)
                                 .map_err(|err| {
@@ -1464,6 +1471,7 @@ mod tests {
         GithubConfig {
             scope: Scope::Repo,
             target: "jleechanorg/ez-gh-actions".into(),
+            runner_group_id: None,
         }
     }
 
@@ -1523,6 +1531,7 @@ mod tests {
         GithubConfig {
             scope: Scope::Org,
             target: "jleechanorg".into(),
+            runner_group_id: None,
         }
     }
 
@@ -1627,28 +1636,28 @@ mod tests {
         let gh = org_cfg();
         let path = jitconfig_path(&gh);
         assert_eq!(path, "orgs/jleechanorg/actions/runners/generate-jitconfig");
-        // Mirror the gh argv construction in generate_jitconfig and prove the
-        // path token sits where it does for org scope. This is a string-level
-        // check on the constructed args; no subprocess is launched.
         let name = "ezgha-test";
-        let labels = ["self-hosted", "ezgha"];
-        let mut argv: Vec<String> = vec![
-            "api".into(),
-            "-X".into(),
-            "POST".into(),
-            path.clone(),
-            format!("name={name}"),
-            "runner_group_id=1".into(),
-        ];
-        for label in &labels {
-            argv.push(format!("labels[]={label}"));
-        }
-        let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let labels = ["self-hosted".into(), "ezgha".into()];
+        let argv: Vec<String> = build_jitconfig_cmd(&path, name, &labels, gh.runner_group_id)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
         // The third positional-ish arg after `api -X POST` is the URL path.
         assert_eq!(
-            argv_refs[3],
+            argv[3],
             "orgs/jleechanorg/actions/runners/generate-jitconfig"
         );
+        assert!(argv.iter().any(|arg| arg == "runner_group_id=1"));
+        assert!(argv.iter().any(|arg| arg == "labels[]=self-hosted"));
+        assert!(argv.iter().any(|arg| arg == "labels[]=ezgha"));
+
+        let explicit_group = std::num::NonZeroU64::new(42);
+        let explicit_argv: Vec<String> = build_jitconfig_cmd(&path, name, &labels, explicit_group)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(explicit_argv.iter().any(|arg| arg == "runner_group_id=42"));
+        assert!(!explicit_argv.iter().any(|arg| arg == "runner_group_id=1"));
         // And the same shape used for repo scope stays under repos/.
         let repo_path = jitconfig_path(&repo_cfg());
         assert_eq!(
@@ -2722,6 +2731,10 @@ exit 0
             format!(
                 r#"#!/bin/sh
 counter={counter}
+case " $* " in
+  *" runner_group_id=42 "*) ;;
+  *) echo "wrong runner group" >&2; exit 2 ;;
+esac
 n=0
 if [ -f "$counter" ]; then n=$(cat "$counter"); fi
 n=$((n + 1))
@@ -2747,9 +2760,10 @@ exit 0
 
         let _guard = with_gh_exe(script.to_str().unwrap());
         let owned = std::collections::HashSet::new();
+        let mut gh = org_cfg();
+        gh.runner_group_id = std::num::NonZeroU64::new(42);
         let (jit, runner_id) =
-            generate_jitconfig(&org_cfg(), "ez-runner-c-1", &["self-hosted".into()], &owned)
-                .unwrap();
+            generate_jitconfig(&gh, "ez-runner-c-1", &["self-hosted".into()], &owned).unwrap();
         assert_eq!(jit, "abc123");
         assert_eq!(runner_id, 456);
         assert_eq!(std::fs::read_to_string(counter).unwrap().trim(), "2");
