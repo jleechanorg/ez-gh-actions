@@ -262,11 +262,11 @@
       "total_non_skipped_runs": 57
     },
     "cohort": "success",
-    "generated_at": "2026-12-05T09:21:55Z",
+    "generated_at": "2026-12-05T09:32:38Z",
     "ok": true,
     "overall": {
       "e2e": {
-        "avg_s": 152.28,
+        "avg_s": 151.04,
         "max_s": 3001.0,
         "n": 54,
         "p50_s": 19.0,
@@ -274,7 +274,7 @@
         "p99_s": 2718.51
       },
       "execution": {
-        "avg_s": 371.86,
+        "avg_s": 371.19,
         "max_s": 2993.0,
         "n": 64,
         "p50_s": 26.0,
@@ -282,7 +282,7 @@
         "p99_s": 2753.6
       },
       "queue_wait": {
-        "avg_s": 9.36,
+        "avg_s": 9.34,
         "max_s": 515.0,
         "n": 64,
         "p50_s": 1.0,
@@ -434,31 +434,59 @@
       },
       {
         "e2e": {
-          "avg_s": 70.5,
+          "avg_s": 66.55,
           "max_s": 109.0,
-          "n": 12,
-          "p50_s": 63.0,
-          "p90_s": 96.6,
-          "p99_s": 107.68
+          "n": 11,
+          "p50_s": 54.0,
+          "p90_s": 97.0,
+          "p99_s": 107.8
         },
         "execution": {
-          "avg_s": 65.75,
+          "avg_s": 62.43,
           "max_s": 106.0,
-          "n": 8,
-          "p50_s": 50.5,
-          "p90_s": 96.9,
-          "p99_s": 105.09
+          "n": 7,
+          "p50_s": 50.0,
+          "p90_s": 98.2,
+          "p99_s": 105.22
         },
         "queue_wait": {
-          "avg_s": 2.12,
+          "avg_s": 2.14,
           "max_s": 3.0,
-          "n": 8,
+          "n": 7,
           "p50_s": 2.0,
-          "p90_s": 2.3,
-          "p99_s": 2.93
+          "p90_s": 2.4,
+          "p99_s": 2.94
         },
         "repo": "repo-1",
         "workflow": "workflow-6"
+      },
+      {
+        "e2e": {
+          "avg_s": 47.0,
+          "max_s": 47.0,
+          "n": 1,
+          "p50_s": 47.0,
+          "p90_s": 47.0,
+          "p99_s": 47.0
+        },
+        "execution": {
+          "avg_s": 45.0,
+          "max_s": 45.0,
+          "n": 1,
+          "p50_s": 45.0,
+          "p90_s": 45.0,
+          "p99_s": 45.0
+        },
+        "queue_wait": {
+          "avg_s": 1.0,
+          "max_s": 1.0,
+          "n": 1,
+          "p50_s": 1.0,
+          "p90_s": 1.0,
+          "p99_s": 1.0
+        },
+        "repo": "repo-1",
+        "workflow": "workflow-7"
       },
       {
         "e2e": {
@@ -486,7 +514,7 @@
           "p99_s": 2.0
         },
         "repo": "repo-2",
-        "workflow": "workflow-7"
+        "workflow": "workflow-8"
       },
       {
         "e2e": {
@@ -514,7 +542,7 @@
           "p99_s": 1.0
         },
         "repo": "repo-1",
-        "workflow": "workflow-8"
+        "workflow": "workflow-9"
       },
       {
         "e2e": {
@@ -542,7 +570,7 @@
           "p99_s": 1.93
         },
         "repo": "repo-2",
-        "workflow": "workflow-9"
+        "workflow": "workflow-10"
       },
       {
         "e2e": {
@@ -570,7 +598,7 @@
           "p99_s": 1.0
         },
         "repo": "repo-1",
-        "workflow": "workflow-10"
+        "workflow": "workflow-11"
       },
       {
         "e2e": {
@@ -598,7 +626,7 @@
           "p99_s": 2.0
         },
         "repo": "repo-2",
-        "workflow": "workflow-11"
+        "workflow": "workflow-12"
       },
       {
         "e2e": {
@@ -626,7 +654,7 @@
           "p99_s": 1.0
         },
         "repo": "repo-2",
-        "workflow": "workflow-12"
+        "workflow": "workflow-13"
       },
       {
         "e2e": {
@@ -638,10 +666,10 @@
           "p99_s": 15.78
         },
         "execution": {
-          "avg_s": 6.62,
+          "avg_s": 6.75,
           "max_s": 10.0,
           "n": 8,
-          "p50_s": 6.0,
+          "p50_s": 6.5,
           "p90_s": 10.0,
           "p99_s": 10.0
         },
@@ -654,7 +682,7 @@
           "p99_s": 2.0
         },
         "repo": "repo-1",
-        "workflow": "workflow-13"
+        "workflow": "workflow-14"
       },
       {
         "e2e": {
@@ -682,12 +710,12 @@
           "p99_s": 1.0
         },
         "repo": "repo-2",
-        "workflow": "workflow-14"
+        "workflow": "workflow-15"
       }
     ]
   },
-  "observed_at": "2026-12-05T09:21:51Z",
-  "published_at": "2026-12-05T09:21:53Z",
+  "observed_at": "2026-12-05T09:32:34Z",
+  "published_at": "2026-12-05T09:32:36Z",
   "queue": {
     "fresh": 0,
     "ghosts": 0,
