@@ -115,7 +115,7 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 23.0,
+          "elapsed_minutes": 34.0,
           "phase_badge": "git index-pack",
           "slot": 12,
           "slot_id": "linux-12",
@@ -295,7 +295,7 @@
       "total_non_skipped_runs": 53
     },
     "cohort": "success",
-    "generated_at": "2026-12-06T20:01:03Z",
+    "generated_at": "2026-12-06T20:12:05Z",
     "ok": true,
     "overall": {
       "e2e": {
@@ -691,8 +691,8 @@
       }
     ]
   },
-  "observed_at": "2026-12-06T20:00:30Z",
-  "published_at": "2026-12-06T20:01:02Z",
+  "observed_at": "2026-12-06T20:11:31Z",
+  "published_at": "2026-12-06T20:12:04Z",
   "queue": {
     "fresh": 0,
     "ghosts": 0,
