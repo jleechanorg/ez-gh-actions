@@ -17,8 +17,8 @@
         "configured": 20,
         "cycling": 0,
         "down": 0,
-        "executing": 1,
-        "idle": 19,
+        "executing": 3,
+        "idle": 17,
         "reserved": 20
       },
       "parked": false,
@@ -35,11 +35,11 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
+          "elapsed_minutes": 0.0,
           "phase_badge": null,
           "slot": 2,
           "slot_id": "linux-2",
-          "state": "IDLE",
+          "state": "EXECUTING",
           "workflow_category": null
         },
         {
@@ -59,7 +59,7 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 12.3,
+          "elapsed_minutes": 0.0,
           "phase_badge": null,
           "slot": 5,
           "slot_id": "linux-5",
@@ -67,11 +67,11 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
+          "elapsed_minutes": 0.4,
           "phase_badge": null,
           "slot": 6,
           "slot_id": "linux-6",
-          "state": "IDLE",
+          "state": "EXECUTING",
           "workflow_category": null
         },
         {
@@ -292,22 +292,22 @@
     "cancellation": {
       "cancelled_rate_pct": 1.8,
       "cancelled_runs": 1,
-      "total_non_skipped_runs": 56
+      "total_non_skipped_runs": 57
     },
     "cohort": "success",
-    "generated_at": "2026-12-08T16:26:33Z",
+    "generated_at": "2026-12-08T16:37:44Z",
     "ok": true,
     "overall": {
       "e2e": {
-        "avg_s": 184.74,
+        "avg_s": 179.09,
         "max_s": 2204.0,
-        "n": 54,
-        "p50_s": 21.5,
-        "p90_s": 364.5,
-        "p99_s": 1941.65
+        "n": 55,
+        "p50_s": 21.0,
+        "p90_s": 354.0,
+        "p99_s": 1936.7
       },
       "execution": {
-        "avg_s": 234.97,
+        "avg_s": 235.8,
         "max_s": 2253.0,
         "n": 66,
         "p50_s": 28.0,
@@ -315,7 +315,7 @@
         "p99_s": 2190.6
       },
       "queue_wait": {
-        "avg_s": 1.55,
+        "avg_s": 1.58,
         "max_s": 7.0,
         "n": 66,
         "p50_s": 1.0,
@@ -523,26 +523,26 @@
       },
       {
         "e2e": {
-          "avg_s": 177.5,
+          "avg_s": 179.14,
           "max_s": 246.0,
-          "n": 8,
-          "p50_s": 175.0,
-          "p90_s": 218.7,
-          "p99_s": 243.27
+          "n": 7,
+          "p50_s": 183.0,
+          "p90_s": 222.0,
+          "p99_s": 243.6
         },
         "execution": {
-          "avg_s": 76.17,
+          "avg_s": 84.83,
           "max_s": 112.0,
           "n": 6,
-          "p50_s": 77.0,
+          "p50_s": 97.0,
           "p90_s": 111.5,
           "p99_s": 111.95
         },
         "queue_wait": {
-          "avg_s": 2.33,
+          "avg_s": 2.5,
           "max_s": 3.0,
           "n": 6,
-          "p50_s": 2.0,
+          "p50_s": 2.5,
           "p90_s": 3.0,
           "p99_s": 3.0
         },
@@ -747,12 +747,12 @@
       }
     ]
   },
-  "observed_at": "2026-12-08T16:25:26Z",
-  "published_at": "2026-12-08T16:26:28Z",
+  "observed_at": "2026-12-08T16:37:06Z",
+  "published_at": "2026-12-08T16:37:38Z",
   "queue": {
     "fresh": 0,
     "ghosts": 6,
-    "in_progress_runs": 1,
+    "in_progress_runs": 4,
     "ok": true,
     "oldest_fresh_wait_minutes": null,
     "partial": false,
@@ -771,15 +771,15 @@
     "unverified_runs": 0
   },
   "reconciliation": {
-    "active_job_slots_occupied": 1,
-    "active_workflow_runs": 1,
+    "active_job_slots_occupied": 3,
+    "active_workflow_runs": 4,
     "available_pools": 1,
     "configured_slots": 20,
     "cycling_slots": 0,
     "down_slots": 0,
-    "explanation": "1 active GitHub workflow runs | 1 occupied local runner slots; 0 fresh queued / 6 inert ghosts.",
+    "explanation": "4 active GitHub workflow runs | 3 occupied local runner slots; 0 fresh queued / 6 inert ghosts.",
     "fresh_queued_runs": 0,
-    "idle_slots": 19,
+    "idle_slots": 17,
     "inert_ghosts": 6,
     "parked_slots": 0
   },
