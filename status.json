@@ -292,22 +292,22 @@
     "cancellation": {
       "cancelled_rate_pct": 1.8,
       "cancelled_runs": 1,
-      "total_non_skipped_runs": 56
+      "total_non_skipped_runs": 57
     },
     "cohort": "success",
-    "generated_at": "2026-12-08T15:51:49Z",
+    "generated_at": "2026-12-08T16:03:00Z",
     "ok": true,
     "overall": {
       "e2e": {
-        "avg_s": 246.02,
+        "avg_s": 245.78,
         "max_s": 3425.0,
-        "n": 54,
+        "n": 55,
         "p50_s": 22.0,
-        "p90_s": 561.2,
-        "p99_s": 2777.87
+        "p90_s": 537.6,
+        "p99_s": 2765.66
       },
       "execution": {
-        "avg_s": 226.08,
+        "avg_s": 225.95,
         "max_s": 2253.0,
         "n": 78,
         "p50_s": 31.0,
@@ -315,7 +315,7 @@
         "p99_s": 2179.08
       },
       "queue_wait": {
-        "avg_s": 2.82,
+        "avg_s": 2.83,
         "max_s": 102.0,
         "n": 78,
         "p50_s": 1.0,
@@ -495,28 +495,28 @@
       },
       {
         "e2e": {
-          "avg_s": 180.86,
-          "max_s": 237.0,
-          "n": 7,
-          "p50_s": 205.0,
-          "p90_s": 219.0,
-          "p99_s": 235.2
+          "avg_s": 189.0,
+          "max_s": 246.0,
+          "n": 8,
+          "p50_s": 205.5,
+          "p90_s": 239.7,
+          "p99_s": 245.37
         },
         "execution": {
-          "avg_s": 83.0,
+          "avg_s": 81.0,
           "max_s": 112.0,
           "n": 5,
-          "p50_s": 111.0,
-          "p90_s": 112.0,
-          "p99_s": 112.0
+          "p50_s": 102.0,
+          "p90_s": 111.6,
+          "p99_s": 111.96
         },
         "queue_wait": {
-          "avg_s": 2.2,
+          "avg_s": 2.4,
           "max_s": 3.0,
           "n": 5,
           "p50_s": 2.0,
-          "p90_s": 2.6,
-          "p99_s": 2.96
+          "p90_s": 3.0,
+          "p99_s": 3.0
         },
         "repo": "repo-1",
         "workflow": "workflow-7"
@@ -747,8 +747,8 @@
       }
     ]
   },
-  "observed_at": "2026-12-08T15:51:12Z",
-  "published_at": "2026-12-08T15:51:44Z",
+  "observed_at": "2026-12-08T16:02:22Z",
+  "published_at": "2026-12-08T16:02:54Z",
   "queue": {
     "fresh": 0,
     "ghosts": 6,
