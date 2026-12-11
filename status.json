@@ -17,8 +17,8 @@
         "configured": 20,
         "cycling": 0,
         "down": 0,
-        "executing": 1,
-        "idle": 19,
+        "executing": 0,
+        "idle": 20,
         "reserved": 20
       },
       "parked": false,
@@ -43,11 +43,11 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": 0.3,
+          "elapsed_minutes": null,
           "phase_badge": null,
           "slot": 3,
           "slot_id": "linux-3",
-          "state": "EXECUTING",
+          "state": "IDLE",
           "workflow_category": null
         },
         {
@@ -262,15 +262,15 @@
       "total_non_skipped_runs": 60
     },
     "cohort": "success",
-    "generated_at": "2026-12-11T15:20:32Z",
+    "generated_at": "2026-12-11T15:32:45Z",
     "ok": true,
     "overall": {
       "e2e": {
-        "avg_s": 87.32,
+        "avg_s": 89.95,
         "max_s": 2323.0,
         "n": 56,
         "p50_s": 18.5,
-        "p90_s": 156.5,
+        "p90_s": 171.0,
         "p99_s": 1197.15
       },
       "execution": {
@@ -322,15 +322,15 @@
       },
       {
         "e2e": {
-          "avg_s": 135.6,
+          "avg_s": 139.55,
           "max_s": 208.0,
-          "n": 10,
-          "p50_s": 129.0,
-          "p90_s": 203.5,
-          "p99_s": 207.55
+          "n": 11,
+          "p50_s": 130.0,
+          "p90_s": 203.0,
+          "p99_s": 207.5
         },
         "execution": {
-          "avg_s": 70.86,
+          "avg_s": 70.29,
           "max_s": 123.0,
           "n": 7,
           "p50_s": 40.0,
@@ -338,12 +338,12 @@
           "p99_s": 122.7
         },
         "queue_wait": {
-          "avg_s": 3.0,
+          "avg_s": 2.86,
           "max_s": 8.0,
           "n": 7,
           "p50_s": 2.0,
-          "p90_s": 5.0,
-          "p99_s": 7.7
+          "p90_s": 4.4,
+          "p99_s": 7.64
         },
         "repo": "repo-1",
         "workflow": "workflow-2"
@@ -378,12 +378,12 @@
       },
       {
         "e2e": {
-          "avg_s": 30.5,
+          "avg_s": 29.4,
           "max_s": 48.0,
-          "n": 6,
-          "p50_s": 29.5,
-          "p90_s": 43.0,
-          "p99_s": 47.5
+          "n": 5,
+          "p50_s": 23.0,
+          "p90_s": 44.0,
+          "p99_s": 47.6
         },
         "execution": {
           "avg_s": 24.25,
@@ -462,23 +462,23 @@
       },
       {
         "e2e": {
-          "avg_s": 10.0,
-          "max_s": 13.0,
+          "avg_s": 10.36,
+          "max_s": 14.0,
           "n": 11,
           "p50_s": 9.0,
           "p90_s": 13.0,
-          "p99_s": 13.0
+          "p99_s": 13.9
         },
         "execution": {
-          "avg_s": 7.86,
-          "max_s": 10.0,
+          "avg_s": 8.43,
+          "max_s": 11.0,
           "n": 7,
           "p50_s": 9.0,
-          "p90_s": 9.4,
-          "p99_s": 9.94
+          "p90_s": 10.4,
+          "p99_s": 10.94
         },
         "queue_wait": {
-          "avg_s": 1.71,
+          "avg_s": 1.86,
           "max_s": 2.0,
           "n": 7,
           "p50_s": 2.0,
@@ -518,19 +518,19 @@
       }
     ]
   },
-  "observed_at": "2026-12-11T15:20:08Z",
-  "published_at": "2026-12-11T15:20:14Z",
+  "observed_at": "2026-12-11T15:32:20Z",
+  "published_at": "2026-12-11T15:32:26Z",
   "queue": {
-    "fresh": 0,
-    "ghosts": 6,
+    "fresh": null,
+    "ghosts": null,
     "in_progress_runs": 1,
     "ok": true,
     "oldest_fresh_wait_minutes": null,
-    "partial": false,
+    "partial": true,
     "repos": [
       {
-        "fresh": 0,
-        "ghosts": 6,
+        "fresh": null,
+        "ghosts": null,
         "repo": "repo-1"
       },
       {
@@ -539,19 +539,19 @@
         "repo": "repo-2"
       }
     ],
-    "unverified_runs": 0
+    "unverified_runs": 1
   },
   "reconciliation": {
-    "active_job_slots_occupied": 1,
+    "active_job_slots_occupied": 0,
     "active_workflow_runs": 1,
     "available_pools": 1,
     "configured_slots": 20,
     "cycling_slots": 0,
     "down_slots": 0,
-    "explanation": "1 active GitHub workflow runs | 1 occupied local runner slots; 0 fresh queued / 6 inert ghosts.",
-    "fresh_queued_runs": 0,
-    "idle_slots": 19,
-    "inert_ghosts": 6,
+    "explanation": "1 active GitHub workflow runs | 0 occupied local runner slots; queue partial: 1 unverified.",
+    "fresh_queued_runs": null,
+    "idle_slots": 20,
+    "inert_ghosts": null,
     "parked_slots": 0
   },
   "schema_version": 1,
