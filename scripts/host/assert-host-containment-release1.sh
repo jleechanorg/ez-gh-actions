@@ -25,26 +25,8 @@ esac
 
 mem_total_kib="$(awk '/^MemTotal:/ {print $2}' "$ROOT/proc/meminfo" 2>/dev/null || true)"
 [[ "$mem_total_kib" =~ ^[0-9]+$ ]] || fail "could not parse MemTotal from $ROOT/proc/meminfo"
-
-# Floor is the computed sum of the four enforced hard limits
-# (Actions 28G + QEMU 10G + Agents 11.5G + Automation 5G = 54.5 GiB)
-# R1 cap-fit amendment 2026-10-21 (bead jleechan-r1-cap-fit-amendment-byee):
-# agents 12G -> 11.5G so caps + max(2G, 10% MemTotal) reserve fits the real
-# 60.9 GiB host; prior profile needed 64052514 KiB vs MemTotal 63808340.
-# plus max(2 GiB, 10% of host MemTotal).
-ENFORCED_ACTIONS_MAX_BYTES=30064771072
-ENFORCED_QEMU_MAX_BYTES=10737418240
-ENFORCED_AGENTS_MAX_BYTES=12348030976
-ENFORCED_AUTOMATION_MAX_BYTES=5368709120
-
-for b in "$ENFORCED_ACTIONS_MAX_BYTES" "$ENFORCED_QEMU_MAX_BYTES" "$ENFORCED_AGENTS_MAX_BYTES" "$ENFORCED_AUTOMATION_MAX_BYTES"; do
-  [[ "$b" =~ ^[1-9][0-9]*$ ]] || fail "enforced memory limit must be a positive integer"
-done
-hard_limits_sum_kib=$(( (ENFORCED_ACTIONS_MAX_BYTES + ENFORCED_QEMU_MAX_BYTES + ENFORCED_AGENTS_MAX_BYTES + ENFORCED_AUTOMATION_MAX_BYTES) / 1024 ))
-reserve_kib=$(( mem_total_kib / 10 ))
-[ "$reserve_kib" -ge 2097152 ] || reserve_kib=2097152
-computed_floor_kib=$(( hard_limits_sum_kib + reserve_kib ))
-[ "$mem_total_kib" -ge "$computed_floor_kib" ] || fail "host MemTotal (${mem_total_kib} KiB) is below the required computed floor (${computed_floor_kib} KiB: four hard caps ${hard_limits_sum_kib} KiB + reserve ${reserve_kib} KiB)"
+source "${BASH_SOURCE[0]%/*}/agents-slice-budget.sh"
+agents_slice_budget_init "$mem_total_kib" || fail "invalid or host-incompatible agents.slice budget"
 
 [ -f "$ROOT/sys/devices/system/cpu/online" ] || fail "missing cpu/online"
 cpu_count=0; IFS=',' read -r -a cpu_ranges < "$ROOT/sys/devices/system/cpu/online"
@@ -81,7 +63,7 @@ if [ "$ROOT" = "/" ] || [ "${CONTAINMENT_LIVE_SYSTEMD:-0}" = 1 ]; then
     actual="$(systemctl --user show -p "$property" --value -- "$unit")"
     [ "$actual" = "$expected" ] || fail "${unit} ${property} ('$actual') != '$expected'"
   }
-  check_user_property agents.slice MemoryHigh 10737418240
+  check_user_property agents.slice MemoryHigh "$AGENTS_MEMORY_HIGH_BYTES"
   check_user_property agents.slice MemoryMax "$ENFORCED_AGENTS_MAX_BYTES"
   check_user_property agents.slice MemorySwapMax 2147483648
   check_user_property agents.slice TasksMax 8192
