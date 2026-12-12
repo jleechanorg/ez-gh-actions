@@ -262,7 +262,7 @@
       "total_non_skipped_runs": 56
     },
     "cohort": "success",
-    "generated_at": "2026-12-12T01:38:00Z",
+    "generated_at": "2026-12-12T01:48:34Z",
     "ok": true,
     "overall": {
       "e2e": {
@@ -686,12 +686,12 @@
       }
     ]
   },
-  "observed_at": "2026-12-12T01:37:54Z",
-  "published_at": "2026-12-12T01:37:56Z",
+  "observed_at": "2026-12-12T01:48:27Z",
+  "published_at": "2026-12-12T01:48:30Z",
   "queue": {
     "fresh": 0,
     "ghosts": 6,
-    "in_progress_runs": 1,
+    "in_progress_runs": 2,
     "ok": true,
     "oldest_fresh_wait_minutes": null,
     "partial": false,
@@ -711,12 +711,12 @@
   },
   "reconciliation": {
     "active_job_slots_occupied": 0,
-    "active_workflow_runs": 1,
+    "active_workflow_runs": 2,
     "available_pools": 1,
     "configured_slots": 20,
     "cycling_slots": 0,
     "down_slots": 0,
-    "explanation": "1 active GitHub workflow runs | 0 occupied local runner slots; 0 fresh queued / 6 inert ghosts.",
+    "explanation": "2 active GitHub workflow runs | 0 occupied local runner slots; 0 fresh queued / 6 inert ghosts.",
     "fresh_queued_runs": 0,
     "idle_slots": 20,
     "inert_ghosts": 6,
