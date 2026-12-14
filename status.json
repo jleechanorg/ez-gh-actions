@@ -17,8 +17,8 @@
         "configured": 20,
         "cycling": 0,
         "down": 0,
-        "executing": 0,
-        "idle": 20,
+        "executing": 3,
+        "idle": 17,
         "reserved": 20
       },
       "parked": false,
@@ -115,11 +115,11 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
-          "phase_badge": null,
+          "elapsed_minutes": 3.0,
+          "phase_badge": "git index-pack",
           "slot": 12,
           "slot_id": "linux-12",
-          "state": "IDLE",
+          "state": "EXECUTING",
           "workflow_category": null
         },
         {
@@ -163,11 +163,11 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
-          "phase_badge": null,
+          "elapsed_minutes": 3.1,
+          "phase_badge": "git index-pack",
           "slot": 18,
           "slot_id": "linux-18",
-          "state": "IDLE",
+          "state": "EXECUTING",
           "workflow_category": null
         },
         {
@@ -179,11 +179,11 @@
           "workflow_category": null
         },
         {
-          "elapsed_minutes": null,
+          "elapsed_minutes": 0.5,
           "phase_badge": null,
           "slot": 20,
           "slot_id": "linux-20",
-          "state": "IDLE",
+          "state": "EXECUTING",
           "workflow_category": null
         }
       ],
@@ -262,7 +262,7 @@
       "total_non_skipped_runs": 57
     },
     "cohort": "success",
-    "generated_at": "2026-12-14T11:06:48Z",
+    "generated_at": "2026-12-14T11:17:20Z",
     "ok": true,
     "overall": {
       "e2e": {
@@ -714,19 +714,19 @@
       }
     ]
   },
-  "observed_at": "2026-12-14T11:06:43Z",
-  "published_at": "2026-12-14T11:06:44Z",
+  "observed_at": "2026-12-14T11:17:14Z",
+  "published_at": "2026-12-14T11:17:16Z",
   "queue": {
-    "fresh": 0,
-    "ghosts": 6,
-    "in_progress_runs": 1,
+    "fresh": null,
+    "ghosts": null,
+    "in_progress_runs": 2,
     "ok": true,
     "oldest_fresh_wait_minutes": null,
-    "partial": false,
+    "partial": true,
     "repos": [
       {
-        "fresh": 0,
-        "ghosts": 6,
+        "fresh": null,
+        "ghosts": null,
         "repo": "repo-1"
       },
       {
@@ -735,19 +735,19 @@
         "repo": "repo-2"
       }
     ],
-    "unverified_runs": 0
+    "unverified_runs": 1
   },
   "reconciliation": {
-    "active_job_slots_occupied": 0,
-    "active_workflow_runs": 1,
+    "active_job_slots_occupied": 3,
+    "active_workflow_runs": 2,
     "available_pools": 1,
     "configured_slots": 20,
     "cycling_slots": 0,
     "down_slots": 0,
-    "explanation": "1 active GitHub workflow runs | 0 occupied local runner slots; 0 fresh queued / 6 inert ghosts.",
-    "fresh_queued_runs": 0,
-    "idle_slots": 20,
-    "inert_ghosts": 6,
+    "explanation": "2 active GitHub workflow runs | 3 occupied local runner slots; queue partial: 1 unverified.",
+    "fresh_queued_runs": null,
+    "idle_slots": 17,
+    "inert_ghosts": null,
     "parked_slots": 0
   },
   "schema_version": 1,
