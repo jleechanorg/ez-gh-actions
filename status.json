@@ -262,7 +262,7 @@
       "total_non_skipped_runs": 59
     },
     "cohort": "success",
-    "generated_at": "2026-12-18T03:56:46Z",
+    "generated_at": "2026-12-18T04:07:46Z",
     "ok": true,
     "overall": {
       "e2e": {
@@ -274,10 +274,10 @@
         "p99_s": 446.52
       },
       "execution": {
-        "avg_s": 149.98,
+        "avg_s": 149.4,
         "max_s": 2240.0,
         "n": 47,
-        "p50_s": 32.0,
+        "p50_s": 29.0,
         "p90_s": 196.0,
         "p99_s": 1983.32
       },
@@ -498,17 +498,17 @@
           "p99_s": 39.96
         },
         "execution": {
-          "avg_s": 26.0,
+          "avg_s": 23.0,
           "max_s": 36.0,
-          "n": 4,
-          "p50_s": 26.5,
-          "p90_s": 35.7,
-          "p99_s": 35.97
+          "n": 3,
+          "p50_s": 18.0,
+          "p90_s": 32.4,
+          "p99_s": 35.64
         },
         "queue_wait": {
-          "avg_s": 1.75,
+          "avg_s": 1.67,
           "max_s": 2.0,
-          "n": 4,
+          "n": 3,
           "p50_s": 2.0,
           "p90_s": 2.0,
           "p99_s": 2.0
@@ -554,17 +554,17 @@
           "p99_s": 12.9
         },
         "execution": {
-          "avg_s": 7.57,
+          "avg_s": 7.62,
           "max_s": 10.0,
-          "n": 7,
-          "p50_s": 7.0,
-          "p90_s": 9.4,
-          "p99_s": 9.94
+          "n": 8,
+          "p50_s": 7.5,
+          "p90_s": 9.3,
+          "p99_s": 9.93
         },
         "queue_wait": {
-          "avg_s": 1.71,
+          "avg_s": 1.75,
           "max_s": 2.0,
-          "n": 7,
+          "n": 8,
           "p50_s": 2.0,
           "p90_s": 2.0,
           "p99_s": 2.0
@@ -574,19 +574,19 @@
       }
     ]
   },
-  "observed_at": "2026-12-18T03:56:11Z",
-  "published_at": "2026-12-18T03:56:42Z",
+  "observed_at": "2026-12-18T04:07:11Z",
+  "published_at": "2026-12-18T04:07:42Z",
   "queue": {
-    "fresh": null,
-    "ghosts": null,
+    "fresh": 0,
+    "ghosts": 6,
     "in_progress_runs": 0,
     "ok": true,
     "oldest_fresh_wait_minutes": null,
-    "partial": true,
+    "partial": false,
     "repos": [
       {
-        "fresh": null,
-        "ghosts": null,
+        "fresh": 0,
+        "ghosts": 6,
         "repo": "repo-1"
       },
       {
@@ -595,7 +595,7 @@
         "repo": "repo-2"
       }
     ],
-    "unverified_runs": 1
+    "unverified_runs": 0
   },
   "reconciliation": {
     "active_job_slots_occupied": 0,
@@ -604,10 +604,10 @@
     "configured_slots": 20,
     "cycling_slots": 3,
     "down_slots": 0,
-    "explanation": "0 active GitHub workflow runs | 0 occupied local runner slots; 3 cycling; queue partial: 1 unverified.",
-    "fresh_queued_runs": null,
+    "explanation": "0 active GitHub workflow runs | 0 occupied local runner slots; 3 cycling; 0 fresh queued / 6 inert ghosts.",
+    "fresh_queued_runs": 0,
     "idle_slots": 17,
-    "inert_ghosts": null,
+    "inert_ghosts": 6,
     "parked_slots": 0
   },
   "schema_version": 1,
