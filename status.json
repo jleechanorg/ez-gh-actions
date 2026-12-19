@@ -262,7 +262,7 @@
       "total_non_skipped_runs": 51
     },
     "cohort": "success",
-    "generated_at": "2026-12-19T19:26:03Z",
+    "generated_at": "2026-12-19T19:37:10Z",
     "ok": true,
     "overall": {
       "e2e": {
@@ -714,8 +714,8 @@
       }
     ]
   },
-  "observed_at": "2026-12-19T19:25:26Z",
-  "published_at": "2026-12-19T19:25:58Z",
+  "observed_at": "2026-12-19T19:36:34Z",
+  "published_at": "2026-12-19T19:37:05Z",
   "queue": {
     "fresh": 0,
     "ghosts": 6,
