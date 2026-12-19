@@ -262,7 +262,7 @@
       "total_non_skipped_runs": 50
     },
     "cohort": "success",
-    "generated_at": "2026-12-19T02:04:58Z",
+    "generated_at": "2026-12-19T02:16:09Z",
     "ok": true,
     "overall": {
       "e2e": {
@@ -602,19 +602,19 @@
       }
     ]
   },
-  "observed_at": "2026-12-19T02:04:21Z",
-  "published_at": "2026-12-19T02:04:53Z",
+  "observed_at": "2026-12-19T02:15:32Z",
+  "published_at": "2026-12-19T02:16:04Z",
   "queue": {
-    "fresh": 0,
-    "ghosts": 6,
-    "in_progress_runs": 0,
+    "fresh": null,
+    "ghosts": null,
+    "in_progress_runs": 1,
     "ok": true,
     "oldest_fresh_wait_minutes": null,
-    "partial": false,
+    "partial": true,
     "repos": [
       {
-        "fresh": 0,
-        "ghosts": 6,
+        "fresh": null,
+        "ghosts": null,
         "repo": "repo-1"
       },
       {
@@ -623,19 +623,19 @@
         "repo": "repo-2"
       }
     ],
-    "unverified_runs": 0
+    "unverified_runs": 1
   },
   "reconciliation": {
     "active_job_slots_occupied": 0,
-    "active_workflow_runs": 0,
+    "active_workflow_runs": 1,
     "available_pools": 1,
     "configured_slots": 20,
     "cycling_slots": 3,
     "down_slots": 0,
-    "explanation": "0 active GitHub workflow runs | 0 occupied local runner slots; 3 cycling; 0 fresh queued / 6 inert ghosts.",
-    "fresh_queued_runs": 0,
+    "explanation": "1 active GitHub workflow runs | 0 occupied local runner slots; 3 cycling; queue partial: 1 unverified.",
+    "fresh_queued_runs": null,
     "idle_slots": 17,
-    "inert_ghosts": 6,
+    "inert_ghosts": null,
     "parked_slots": 0
   },
   "schema_version": 1,
