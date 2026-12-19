@@ -257,37 +257,37 @@
   },
   "latency": {
     "cancellation": {
-      "cancelled_rate_pct": 5.8,
-      "cancelled_runs": 3,
-      "total_non_skipped_runs": 52
+      "cancelled_rate_pct": 7.8,
+      "cancelled_runs": 4,
+      "total_non_skipped_runs": 51
     },
     "cohort": "success",
-    "generated_at": "2026-12-19T19:14:54Z",
+    "generated_at": "2026-12-19T19:26:03Z",
     "ok": true,
     "overall": {
       "e2e": {
-        "avg_s": 192.02,
+        "avg_s": 199.51,
         "max_s": 3539.0,
-        "n": 49,
-        "p50_s": 19.0,
-        "p90_s": 206.0,
-        "p99_s": 3310.52
+        "n": 47,
+        "p50_s": 21.0,
+        "p90_s": 223.0,
+        "p99_s": 3320.04
       },
       "execution": {
-        "avg_s": 372.66,
+        "avg_s": 377.27,
         "max_s": 3530.0,
-        "n": 80,
-        "p50_s": 38.5,
-        "p90_s": 767.8,
-        "p99_s": 3496.03
+        "n": 79,
+        "p50_s": 41.0,
+        "p90_s": 769.6,
+        "p99_s": 3496.46
       },
       "queue_wait": {
         "avg_s": 1.9,
         "max_s": 22.0,
-        "n": 80,
+        "n": 79,
         "p50_s": 2.0,
         "p90_s": 2.0,
-        "p99_s": 10.94
+        "p99_s": 11.08
       }
     },
     "partial": false,
@@ -660,26 +660,26 @@
         "e2e": {
           "avg_s": 16.0,
           "max_s": 26.0,
-          "n": 7,
-          "p50_s": 15.0,
-          "p90_s": 20.6,
-          "p99_s": 25.46
+          "n": 5,
+          "p50_s": 14.0,
+          "p90_s": 21.6,
+          "p99_s": 25.56
         },
         "execution": {
-          "avg_s": 13.5,
+          "avg_s": 15.0,
           "max_s": 23.0,
-          "n": 4,
-          "p50_s": 11.0,
-          "p90_s": 19.7,
-          "p99_s": 22.67
+          "n": 3,
+          "p50_s": 12.0,
+          "p90_s": 20.8,
+          "p99_s": 22.78
         },
         "queue_wait": {
-          "avg_s": 1.5,
+          "avg_s": 1.33,
           "max_s": 2.0,
-          "n": 4,
-          "p50_s": 1.5,
-          "p90_s": 2.0,
-          "p99_s": 2.0
+          "n": 3,
+          "p50_s": 1.0,
+          "p90_s": 1.8,
+          "p99_s": 1.98
         },
         "repo": "repo-1",
         "workflow": "workflow-14"
@@ -714,8 +714,8 @@
       }
     ]
   },
-  "observed_at": "2026-12-19T19:14:18Z",
-  "published_at": "2026-12-19T19:14:50Z",
+  "observed_at": "2026-12-19T19:25:26Z",
+  "published_at": "2026-12-19T19:25:58Z",
   "queue": {
     "fresh": 0,
     "ghosts": 6,
