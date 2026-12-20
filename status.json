@@ -19,7 +19,7 @@
         "down": 0,
         "executing": 0,
         "idle": 17,
-        "reserved": 20
+        "reserved": 17
       },
       "parked": false,
       "parked_reason": null,
@@ -262,7 +262,7 @@
       "total_non_skipped_runs": 59
     },
     "cohort": "success",
-    "generated_at": "2026-12-20T16:07:08Z",
+    "generated_at": "2026-12-20T16:18:07Z",
     "ok": true,
     "overall": {
       "e2e": {
@@ -546,8 +546,8 @@
       }
     ]
   },
-  "observed_at": "2026-12-20T16:06:33Z",
-  "published_at": "2026-12-20T16:07:04Z",
+  "observed_at": "2026-12-20T16:17:32Z",
+  "published_at": "2026-12-20T16:18:03Z",
   "queue": {
     "fresh": 0,
     "ghosts": 6,
