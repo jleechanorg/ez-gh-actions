@@ -1,8 +1,7 @@
 # ez-gh-actions — Agent Instructions
 
-Keep this file <= 200 lines; move detail to linked docs.
-
-Detailed sections moved verbatim to [docs/agents-md-details.md](docs/agents-md-details.md); each moved section below links to its anchor.
+- **Startup file cap:** Keep `AGENTS.md` **<=200 lines and <24,000 bytes** (extract detailed specs, procedures, and runbooks into repo-local `.claude/skills/<name>/SKILL.md`).
+- **Single source of truth:** `CLAUDE.md` and `GEMINI.md` are direct symlinks to `AGENTS.md`. Edit `AGENTS.md` only; never replace either symlink with a copy.
 
 ## Project overview
 `ezgha` is a Rust CLI that manages ephemeral self-hosted GitHub Actions runners using Docker JIT registration. One binary; installs as a user systemd service.
@@ -10,7 +9,7 @@ Detailed sections moved verbatim to [docs/agents-md-details.md](docs/agents-md-d
 ## Fleet capacity standard — no excuses, prove per-slot execution
 The fleet MUST run its full configured capacity: **20 Linux** (ez-runner-c-1..20 on jeff-ubuntu) + **4 Mac** (ez-mac-runner-h-1..4) = **24 runners**, and **EVERY one must be proven EXECUTING a real GitHub Actions job** — a `Runner.Worker` process, verified via `docker top <container>`. Anything less than 24/24 executing is **BROKEN**: root-cause and fix it. Do NOT explain a shortfall away as "churn", "normal ephemeral cycling", "counting artifacts", or "the API is just lying". Assume the capacity SHOULD be full and PROVE it per-slot.
 
-> **Mac docker fleet is DISABLED as of 2026-11-18** — `count = 0` in the live `~/.config`-side config and in `config/config.toml.mac.example`. The contract above therefore reads **20 Linux / 20 total** until it is restored; a 20/20 Linux fleet is the correct full state, not a Mac shortfall. Reason: the four containers held ~200% CPU on the host (Colima VM at 233%, load avg 546, 20k threads) and starved the active cmux agent lanes. Declare it with `MAC_RUNNER_DISABLED=1 ./doctor-runner` and `EZGHA_SUSPENSION_RECORD=jleechan-hxz0` so the parked leg prints as intentionally DISABLED rather than a host outage. To restore: set `count = 4` in both files, re-enable the `org.jleechanorg.ezgha` launchd job, and start Colima. Never infer this opt-out from live docker state.
+> **Mac docker fleet is DISABLED as of 2026-11-18** — `count = 0` in the live `~/.config`-side config and in `config/config.toml.mac.example`. The contract above therefore reads **20 Linux / 20 total** until it is restored; a 20/20 Linux fleet is the correct full state, not a Mac shortfall. Reason: the four containers held ~200% CPU on the host (Colima VM at 233%, load avg 546, 20k threads) and starved the active cmux agent lanes. Declare it with `MAC_RUNNER_DISABLED=1 ./doctor-runner` and `EZGHA_SUSPENSION_RECORD=jleechan-hxz0` so the parked leg prints as intentionally DISABLED rather than a host outage. To restore: set `count = 4` in both files, re-enable the `org.jleechanorg.ezgha` launchd job, and start Colima. Also rerun `QUEUE_WAIT_ALERT_MAC_DISABLED=0 ./scripts/install-queue-wait-alert-cron.sh` so the queue-wait alert stops excluding Mac-labelled jobs. Never infer this opt-out from live docker state.
 - **The GitHub API CANNOT be trusted for fleet state.** Under the secondary rate limit it returned TRUNCATED/partial data — during the prior 22-runner contract, the same fleet was reported as 7 / 11 / 16 / 19 / 22 across calls minutes apart. Use LOCAL `docker top` / `docker ps` for `Runner.Worker`-per-slot as the source of truth, never API counts.
 - **`./doctor-runner` is authoritative** (`./doctor.sh` is LEGACY/BROKEN on docker 27+ — see bead ez-gh-actions-91r — kept only as a back-reference). It enforces per-slot activity truth with a 4-state model: EXECUTING (job+repo+run URL+elapsed evidence) / IDLE-OK (nothing queued, or queued for less than `IDLE_STARVED_THRESHOLD_MIN`=5min — healthy) / IDLE-STARVED (queued >=5min — defect) / DOWN (no container — defect). A busy fleet must never measure as dead — the motivating defect this replaced was a tail-grep on "Listening for Jobs" that read a fully-busy fleet as 0/16 healthy. Run it; fix any DOWN or IDLE-STARVED slot before declaring the fleet healthy.
 - **A deliberately parked platform is DISABLED, not DOWN** (bead jleechan-hxz0). One leg can be intentionally suspended (e.g. the Mac fleet is off while work runs on Linux + cmux Cloud). That is a decision, not an outage, and the two must never render the same way — otherwise a healthy 20/20 Linux fleet reads RED forever and nothing can tell a deliberate suspension from a crashed host. Declare it explicitly: `MAC_RUNNER_DISABLED=1 ./doctor-runner` (from a Linux/macOS doctor) or `REMOTE_LINUX_DISABLED=1` (from a macOS doctor). The opted-out leg prints `intentionally DISABLED (operator opt-out)`, contributes 0 slots to the contract, and adds 0 criticals. It is **never** inferred from live launchd/docker state — a daemon that died on its own also reads as "not running" — so an unset opt-out keeps today's fail-closed behavior. Record each suspension with its start date and restore condition in the bead or roadmap note that owns it, so the opt-out cannot quietly become a permanent capacity reduction. Name that record when you declare the opt-out (`EZGHA_SUSPENSION_RECORD=<bead-id>`); `./doctor-runner` prints the pointer on every parked run and **warns when it is missing** (`EZGHA_SUSPENSION_RECORD=none`), because the Mac leg sat parked from 2026-10-29 with no written record anywhere until a 2026-11-07 audit found it.
@@ -27,19 +26,20 @@ The fleet MUST run its full configured capacity: **20 Linux** (ez-runner-c-1..20
 - `.claude/skills/ezgha-doctor/SKILL.md` — diagnostic + self-healing recipes
 - `.claude/commands/doctor-ezactions.md` — `/doctor-ezactions` slash command (`.claude/commands/doctor.md` is a deprecation stub pointing here)
 
-## Workspace mount + virtiofs symlink extraction bug (Mac, bead jleechan-93cf)
+## Repo-local skills (read before touching these areas)
 
-`runner.workspace_host_path` bind-mounts a host directory at `/home/runner/_work` (disk-churn fix). On Colima/Mac, `tar` extracting an archive containing a symlink onto that virtiofs-backed mount corrupts the symlink into an unreadable 0-byte mode-000 file (`tar: ...: Cannot open: Permission denied`) — confirmed live with `actions/setup-python`'s own tarball, which the GitHub Actions runner extracts into `_work/_actions` when downloading the action. A plain `ln -s` on the mount works fine; extraction into the container's own overlay filesystem works fine; only tar-extracting a real archive onto virtiofs corrupts symlink members. This broke `setup-python`/`setup-node`/`setup-gcloud` on the Mac fleet at a 41% job failure rate for ~1-2 days before being caught (2026-07-19).
-
-**Fix (part 1 — runner-internal cache dirs):** the daemon tmpfs-shadows the three fixed runner-internal cache dirs (`_actions`, `_temp`, `_tool`) inside the workspace mount, so the runner's own action/tool-cache extraction never touches virtiofs, while checkouts/build scratch (which live directly under `_work/<owner>/<repo>`, the actual disk-churn win) are unaffected.
-
-**WIDENED understanding (2026-07-19/20 follow-up):** the corruption is NOT limited to the three runner-internal cache dirs — any tar extraction of an archive containing a symlink anywhere on this mount is affected, including the real checkout path `_work/<owner>/<repo>` (exposed by workflow steps like `npm ci`, downloaded release tarballs, `docker save`/`load`, git submodule tarballs). Shadowing that path with tmpfs too was considered and rejected — it's the highest-volume directory and the actual reason this mount exists (checkout/build-scratch disk churn), so tmpfs-shadowing it would reintroduce the original problem.
-
-**Fix (part 2 — checkout path, everywhere else on the mount):** the runner image (`Dockerfile.runner`) bakes a `tar` wrapper at `/usr/local/bin/tar` (`docker/tar-workspace-wrapper.sh`, resolves ahead of the real `/usr/bin/tar` in PATH). The daemon sets `EZGHA_VIRTIOFS_WORKSPACE=1` on every container that has the workspace mount (`docker_backend.rs`); when that flag is set, any tar **extract** whose destination resolves under `/home/runner/_work` is handled via a mirror-then-sync design: any pre-existing destination content is copied into a tmpfs/overlay stage dir first (a no-op for a fresh destination), the real tar runs in the stage, then the stage is `cp -a`'d back onto the real destination (safe lstat/symlink-preserving syscalls) and tar's real exit code is propagated. Mirroring first means GNU tar's own collision/overwrite-protection flags (`--keep-old-files`, etc.) see the same pre-existing files they'd see extracting in place — this was revised twice after adversarial review: an earlier "stage into an empty dir" design defeated `--keep-old-files`, and an earlier "only stage when the destination is empty" design never engaged for the realistic case (real jobs run `actions/checkout` first, so the destination is essentially always already populated by the time any other workflow step tar-extracts something). Every other invocation (archive creation, listing, extraction outside the mount, or any container without the flag) passes straight through to the real tar untouched — zero behavior change for installs that don't opt into `workspace_host_path`. Known cost: this mirrors the *entire* pre-existing destination tree on every guarded extraction, so it's O(destination size), not free — accepted given the alternative was a real, evidenced production bug. Known accepted gap: an archive member whose stored mode blocks even owner-read (e.g. mode 000) fails to sync from stage to the real destination, since `cp` can no longer re-read what tar already restricted — this is a distinct, narrow, two-phase-design limitation (not virtiofs-specific — true on any filesystem), separate from a *second*, already-broken-natively virtiofs limitation where mode-000 files fail even on direct, unwrapped extraction. Neither is fixed here (rare in real CI archives, unlike symlinks); see `docker/tar-workspace-wrapper.sh`'s header comment for the full detail.
-
-**Regression coverage:** `tests/workspace_mount_symlink_extraction_test.sh` (Layer 2, real Docker — baseline overlay-fs extraction works; raw mount root is diagnostically still broken; tmpfs-shadowed `_actions`/`_temp`/`_tool` extraction and execution succeed; RED→GREEN proof that unguarded checkout-path extraction corrupts while the tar wrapper fixes it, verified on both a fresh and a realistic already-populated destination and on both the container and host side; `--keep-old-files` collision protection is preserved; mode-000 members are diagnosed as an out-of-scope, already-broken-natively limitation, not a regression) + `docker_backend::tests::workspace_mount_shadows_actions_temp_tool_with_tmpfs` and `docker_backend::tests::workspace_mount_sets_virtiofs_env_for_tar_wrapper` (Layer 1, unit — assert the `--tmpfs ...:exec` args and the `-e EZGHA_VIRTIOFS_WORKSPACE=1` flag are emitted exactly when `workspace_host_path` is configured, and absent when it's not). Run the integration test after any change to the workspace-mount code path or the wrapper script: rebuild the image first (`DOCKER_BUILDKIT=0 docker build -f Dockerfile.runner -t ezgha-runner:latest .`), then `DOCKER_HOST=... bash tests/workspace_mount_symlink_extraction_test.sh`.
-
-**Why this took 1-2 days to catch (see `/harness` 2026-07-19):** pre-deploy validation for this feature was a synthetic single-file write test, not a real job — the bead's own acceptance criteria required real-job validation before shipping and it was skipped. There is also no job-success-rate monitor in this repo's health tooling (`doctor-runner` measures container *activity*, EXECUTING/IDLE/DOWN, never job *outcome*) — a fleet failing 75% of jobs it picks up reads as perfectly healthy. Any future change to `docker_backend.rs`'s container-start/mount path is a **production runtime change**: validate with a real job (or the integration test above) before/immediately after deploying, not unit tests alone.
+| Area | Skill |
+| --- | --- |
+| Fleet diagnosis & repair (`doctor-runner`) | [ezgha-doctor](.claude/skills/ezgha-doctor/SKILL.md) |
+| Ghost queued workflow runs | [ezgha-ghost-reap](.claude/skills/ezgha-ghost-reap/SKILL.md) |
+| Installing & debugging `ezgha` | [ezgha-install](.claude/skills/ezgha-install/SKILL.md) |
+| Real CI queue depth & pickup wait | [ezgha-queued-status](.claude/skills/ezgha-queued-status/SKILL.md) |
+| Behavioral install-time gate checks | [install-gate-checks](.claude/skills/install-gate-checks/SKILL.md) |
+| Workspace mount & virtiofs tar wrapper (bead `jleechan-93cf`) | [ezgha-virtiofs-workspace](.claude/skills/ezgha-virtiofs-workspace/SKILL.md) |
+| Common self-healing recipes (Gate 3, ghosts, Colima, dashboard, cache) | [ezgha-self-healing](.claude/skills/ezgha-self-healing/SKILL.md) |
+| Scratch vs `/tmp` for agent workspaces (bead `jleechan-0yic`) | [ezgha-scratch-workspaces](.claude/skills/ezgha-scratch-workspaces/SKILL.md) |
+| Host-health, queue-wait & Actions cost alerts (Slack/SMS scope) | [ezgha-alerts](.claude/skills/ezgha-alerts/SKILL.md) |
+| Native macOS CI runner (`mac-native-ci-1`) | [ezgha-native-macos-runner](.claude/skills/ezgha-native-macos-runner/SKILL.md) |
 
 ## Custom runner image (IMPORTANT)
 The config must use `ezgha-runner:latest` (built from `Dockerfile.runner`), NOT the bare `ghcr.io/actions/actions-runner:latest` image.
@@ -95,10 +95,6 @@ Recognized prefixes: `claude/`, `claudem/`, `claudew/`, `gemini/`, `codex/`,
 with `git config core.hooksPath .githooks` — see `.githooks/README.md`.
 Merge commits and `git commit --no-verify` bypass the gate.
 
-## Common self-healing recipes
-
-Moved verbatim to [docs/agents-md-details.md](docs/agents-md-details.md#common-self-healing-recipes).
-
 ## /doctor-ezactions command
 Running `/doctor-ezactions` in this repo executes (bare `/doctor` is a deprecated alias):
 1. `./doctor-runner` — fleet health check (4-state per-slot activity truth)
@@ -106,45 +102,16 @@ Running `/doctor-ezactions` in this repo executes (bare `/doctor` is a deprecate
 
 Self-heal any failures found before reporting.
 
-## /harness command  
+## /harness command
 Running `/harness` executes `./docs/verify-exit-criteria.sh` and audits all gates. Report PASS/FAIL per gate.
 
-## Scratch, not /tmp, for agent workspaces (bead jleechan-0yic)
+## Extracted operational runbooks (read the linked skill — all rules remain in force)
 
-`/tmp` lives on the root filesystem that the runner-admission floor protects: on 2026-10-28
-jeff-ubuntu hit 14 GB free with 232 GB of stale agent scratch in `/tmp`, ezgha correctly paused
-admission, and the fleet drained from 20 to 3 runners. The Disk Magician scratch volume is a
-separate, sparse, quota-bounded filesystem (`/Volumes/diskm-scratch` on macOS, `~/Scratch` on
-Linux), so scratch growth there cannot starve CI admission.
-
-Every workspace- and capture-scale producer must therefore resolve its root:
-
-```bash
-SCRATCH="$(~/.claude/skills/scratch-space/scripts/scratch-dir.sh <purpose> 2>/dev/null || echo /tmp)"
-```
-
-`scripts/install_scratch_migration.py` is the git-tracked encoding of that migration: it applies
-the pattern set to a host's `~/.claude`, idempotently, and refuses to guess when a file has drifted
-or a pattern is ambiguous.
-
-```bash
-./scripts/install_scratch_migration.py                    # dry-run, prints the plan
-./scripts/install_scratch_migration.py --apply            # migrate this host
-./scripts/install_scratch_migration.py --root <dir> --json report.json
-```
-
-KB-scale temp files (export exclusion lists, status markers, watchdog logs) intentionally stay in
-`/tmp`; only workspace and capture producers are migrated. Never relocate an existing live
-workspace — moving a checkout invalidates absolute git worktree/config paths.
-
-**Linux caveat (bead jleechan-tshq).** The Linux scratch volume is mounted with `fuse2fs`, which
-rejects `open(O_CREAT|O_EXCL|O_RDWR, 0444)` — exactly how git creates a loose object — so
-`git clone`/`add`/`commit` fail there with `EACCES` while plain writes succeed. macOS is unaffected
-(`/Volumes/diskm-scratch` is APFS). Everything git-based therefore probes the root before trusting
-it and falls back to `${TMPDIR:-/tmp}` until the mount defect is fixed.
-## Host-health Slack notifications and SMS scope (bead jleechan-v8ms)
-
-Moved verbatim to [docs/agents-md-details.md](docs/agents-md-details.md#host-health-slack-notifications-and-sms-scope-bead-jleechan-v8ms).
+- **Workspace mount + virtiofs symlink extraction bug (Mac, bead `jleechan-93cf`):** tmpfs shadows `_actions`/`_temp`/`_tool`; `docker/tar-workspace-wrapper.sh` guards `_work` extracts via mirror-then-sync when `EZGHA_VIRTIOFS_WORKSPACE=1`. Validate mount changes with a real job or `tests/workspace_mount_symlink_extraction_test.sh`. Full spec: [ezgha-virtiofs-workspace](.claude/skills/ezgha-virtiofs-workspace/SKILL.md).
+- **Common self-healing recipes:** Gate 3 low container count, queued ghost workflow runs, service/Colima VM down, `colima start` attach-disk lock (`jleechan-9p0g`), runner dashboard publisher recovery, and cache warmer/read-only mirror/wheelhouse/npm cache recovery. Full recipes: [ezgha-self-healing](.claude/skills/ezgha-self-healing/SKILL.md).
+- **Scratch, not `/tmp`, for agent workspaces (bead `jleechan-0yic`):** resolve workspace/capture roots via `scratch-dir.sh` (`scripts/install_scratch_migration.py`). Note Linux `fuse2fs` caveat (`jleechan-tshq`) for git-based producers. Full policy: [ezgha-scratch-workspaces](.claude/skills/ezgha-scratch-workspaces/SKILL.md).
+- **Host-health, queue-wait & Actions cost alerts (bead `jleechan-v8ms`):** `cause=fleet`/`cause=disk`/cost alerts are Slack-only; SMS is restricted to the governed P0 route, TestFlight monitor exception, and `scripts/queue-wait-alert.sh` (operator 2026-11-24). Full policies, fallbacks, and `OPERATOR-ONLY:` setup: [ezgha-alerts](.claude/skills/ezgha-alerts/SKILL.md).
+- **Native macOS CI runner (`mac-native-ci-1`, label `self-hosted-native-macos`):** `scripts/setup-native-macos-runner.sh` provisions an isolated Scratch-backed runner with fail-closed fork-PR exposure checks, verified numeric-ID collision handling (never `--replace`), and `SessionCreate=true`. Full spec and `OPERATOR-ONLY:` commands: [ezgha-native-macos-runner](.claude/skills/ezgha-native-macos-runner/SKILL.md).
 
 ## Safety & Monitoring Principles
 - **Canonical Prohibition on Physical-Host Reboot Primitives & Watchdog-Driven Restarts**:

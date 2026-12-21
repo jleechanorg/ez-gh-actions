@@ -4,7 +4,7 @@
 # EZGHA_GIT_MIRRORS before running `git fetch`.
 #
 # Installed at /usr/local/bin/git (ahead of /usr/bin/git in PATH).
-# Fails open on any missing mirror, unrecognized remote, or local write error.
+# Fails open on an unavailable or invalid mirror, unrecognized remote, or local write error.
 
 REAL_GIT="/usr/bin/git"
 
@@ -217,6 +217,13 @@ else
   fi
   SEED_SHA="$(read_seed_sha "$REAL_GEN" || true)"
   if [ -z "$SEED_SHA" ]; then
+    release_lock
+    exec "$REAL_GIT" "$@"
+  fi
+
+  # Fetch's connectivity check reads every advertised alternate ref, even when
+  # the cache's seed itself exists. Reject corrupt refs before attaching it.
+  if ! "$REAL_GIT" --git-dir="$REAL_GEN" rev-list --all --no-walk --quiet >/dev/null 2>&1; then
     release_lock
     exec "$REAL_GIT" "$@"
   fi

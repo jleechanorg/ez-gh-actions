@@ -35,6 +35,18 @@ D="${DOCTOR_RUNNER_UNDER_TEST:-$ROOT/doctor-runner}"
 [ -x "$D" ] || { echo "FAIL: doctor-runner not executable at $D" >&2; exit 1; }
 bash -n "$D" || { echo 'FAIL: doctor-runner has a syntax error' >&2; exit 1; }
 
+# Preflight: doctor-runner runs the remote probe under `timeout` (GNU coreutils).
+# Stock macOS ships neither `timeout` nor `gtimeout`, so without this check the
+# failure surfaces as 'healthy remote slot reported DOWN', which reads as a
+# production regression rather than a missing dev dependency. Name the real
+# cause instead of letting the assertion mislead (bead jleechan-hz5u).
+command -v timeout >/dev/null 2>&1 || {
+  echo 'FAIL: GNU `timeout` not found on PATH — doctor-runner requires it.' >&2
+  echo '      This is a missing test dependency, NOT a production defect.' >&2
+  echo '      macOS: brew install coreutils   (provides timeout/gtimeout)' >&2
+  echo '      Debian/Ubuntu: apt-get install coreutils' >&2
+  exit 1
+}
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP:?}"' EXIT
 mkdir -p "$TMP/bin"
@@ -125,8 +137,8 @@ echo 'PASS: endpoint read over the user bus drives the docker probe'
 [ -s "$DOCKER_CALLS" ] || { echo 'FAIL: no docker probe issued at all (false DOWN)' >&2; exit 1; }
 echo 'PASS: the slot was probed, not assumed dead'
 
-# 4. Fail-closed is preserved: with a genuinely missing unit the probe must still
-#    end DOWN and issue no Docker call. The bus export must not paper over it.
+# 4. A genuinely missing unit has no endpoint available for a Docker probe.
+#    Preserve a distinct service-missing state without inventing container data.
 cat > "$TMP/bin/systemctl" <<'SH'
 #!/usr/bin/env bash
 if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
@@ -145,11 +157,12 @@ missing_state=$(
   export PATH
   REMOTE_DOCKER_HOST_CACHE="" REMOTE_DOCKER_HOST_CACHED_FOR=""
   bad() { :; }
+  warn() { :; }
   eval "$FUNCTIONS"
   probe_slot_state linux-host case-slot || [ "$?" -eq 2 ]
 )
-[ "$missing_state" = DOWN ] || {
-  echo "FAIL: a genuinely missing unit must stay DOWN, got $missing_state" >&2
+[ "$missing_state" = SERVICE_MISSING ] || {
+  echo "FAIL: a genuinely missing unit must be distinguished, got $missing_state" >&2
   exit 1
 }
 [ ! -s "$DOCKER_CALLS" ] || {
@@ -157,6 +170,6 @@ missing_state=$(
   cat "$DOCKER_CALLS" >&2
   exit 1
 }
-echo 'PASS: fail-closed preserved — a really-absent unit stays DOWN with no docker probe'
+echo 'PASS: missing unit is distinguished with no Docker probe'
 
 echo 'ALL PASS: non-interactive ssh establishes the systemd user bus without weakening fail-closed'

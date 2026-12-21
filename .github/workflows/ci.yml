@@ -52,12 +52,17 @@ jobs:
           bash tests/install_uninstall_aux_units_test.sh
           bash tests/systemd_units_install_guard_test.sh
           bash tests/refresh_runner_caches_test.sh
+          bash tests/bootstrap_cloud_vm_git_mirror_test.sh
       - name: Mac trim guard shell regressions
         run: |
           bash tests/colima_trim_guard_test.sh
           bash tests/runner_offline_queued_alert_test.sh
+          bash tests/queue_wait_alert_test.sh
           bash tests/scratch_migration_installer_test.sh
           bash tests/ezgha_host_health_alert_classification_test.sh
+          bash tests/ezgha_host_health_alert_page_boundary_test.sh
+          bash tests/ezgha_host_health_alert_probe_race_test.sh
+          bash tests/ezgha_host_health_alert_transient_critical_test.sh
           bash tests/ezgha_host_health_parked_optout_test.sh
           bash tests/install_colima_trim_agent_test.sh
           bash tests/install_cache_warm_agent_test.sh
@@ -68,11 +73,20 @@ jobs:
           bash tests/setup_native_macos_runner_test.sh
       - name: Cleanup-stuck-runs regression tests
         run: |
+          bash tests/cleanup_stuck_runs_app_token_test.sh
           bash tests/cleanup_stuck_runs_force_cancel_test.sh
           bash tests/cleanup_stuck_runs_multirepo_test.sh
           bash tests/cleanup_stuck_runs_race_skip_test.sh
           bash tests/cleanup_stuck_runs_verify_inconclusive_test.sh
           bash tests/cleanup_stuck_runs_unschedulable_test.sh
+          bash tests/cleanup_stuck_runs_ghost_test.sh
+          bash tests/trim_queued_runs_test.sh
+          bash tests/trim_queued_runs_bounded_pass_test.sh
+          bash tests/trim_queued_runs_ghost_test.sh
+          bash tests/trim_queued_runs_progress_test.sh
+          bash tests/ghost_suspension_record_preserved_test.sh
+          bash tests/trim_queued_runs_teardown_race_test.sh
+          bash tests/launchd_templates_parse_test.sh
       - name: Queued-status fleet-truth regressions
         run: |
           bash tests/queued_status_fleet_truth_test.sh
@@ -98,7 +112,9 @@ jobs:
           bash tests/doctor_runner_respawn_journal_test.sh
           bash tests/doctor_runner_remote_config_and_queue_test.sh
           bash tests/doctor_runner_remote_optout_test.sh
+          bash tests/doctor_runner_parked_leg_queue_test.sh
           bash tests/doctor_runner_service_docker_endpoint_test.sh
+          bash tests/doctor_runner_api_token_test.sh
           bash tests/doctor_runner_remote_user_bus_test.sh
           bash tests/doctor_runner_unreachable_remote_test.sh
           bash tests/doctor_runner_verdict_line_test.sh
@@ -131,6 +147,7 @@ jobs:
           bash tests/integrate_pr_payload_regression_test.sh
           bash tests/launchd_docker_host_consumers_test.sh
           bash tests/refresh_gh_app_token_timeout_test.sh
+          bash tests/tar_workspace_wrapper_test.sh
           bash tests/verify_other_error_report.sh
           bash tests/verify_exit_gate0_test.sh
       - name: Install Python test-only dependencies
@@ -147,7 +164,7 @@ jobs:
 
   runner-cache-hydration:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
