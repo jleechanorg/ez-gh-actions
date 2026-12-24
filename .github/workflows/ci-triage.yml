@@ -1,0 +1,43 @@
+# Read-only evidence packet for each failed CI run (scripts/ci_triage.py).
+#
+# Runs on a GitHub-hosted runner on purpose: it still works when the ezgha fleet
+# is what broke, and it never takes a fleet slot. Free here because this repo is
+# public and ubuntu-latest is a standard runner. A job that never gets a runner
+# never completes, so it never triggers this; use the script by hand for those.
+#
+# SECURITY: workflow_run always takes this file and the checkout from the default
+# branch, never from the pull request. Logs are untrusted text, so they go to the
+# step summary and an artifact, never to stdout, where "::" lines are commands.
+name: CI triage
+on:
+  workflow_run:
+    workflows: ["CI", "CI (self-hosted ezgha)", "Gitleaks"]
+    types: [completed]
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+
+jobs:
+  triage:
+    if: contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Collect evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: >-
+          python3 scripts/ci_triage.py --repo "$GITHUB_REPOSITORY" --run "$RUN_ID"
+          --json-out "$RUNNER_TEMP/ci-triage.json" > "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-triage-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/ci-triage.json
+          if-no-files-found: error
+          retention-days: 30
