@@ -21,6 +21,7 @@ The fleet MUST run its full configured capacity: **20 Linux** (ez-runner-c-1..20
 - `src/main.rs` — CLI entry point
 - `~/.config/ezgha/config.toml` — runtime config (do NOT commit this)
 - `doctor-runner` — authoritative fleet health check script (`doctor.sh` is a deprecated back-reference, broken on docker 27+)
+- `scripts/ci_triage.py` — read-only evidence packet for a failed or stuck CI run, for cloud agents with no host access (`--pr N` or `--run ID`); design in `docs/design/cloud-ci-triage.md`
 - `docs/verify-exit-criteria.sh` — ironclad exit criteria checker (Gates 0–10)
 - `Dockerfile.runner` — custom runner image with `gh` + `jq` pre-installed
 - `.claude/skills/ezgha-doctor/SKILL.md` — diagnostic + self-healing recipes
