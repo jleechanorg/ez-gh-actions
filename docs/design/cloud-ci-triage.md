@@ -29,6 +29,14 @@ is saved before GitHub drops the steps and log.
 Log and annotation text is attached as untrusted evidence. It never changes the stage,
 so new wording in a log can't misroute anything.
 
+## Related work
+
+Bead `bd-mfm2` has an earlier packet tool that turns a failed run into a message for a
+chat agent and checks the reply. It needs a protected default branch, so it can't read
+this repository yet, and it lists nothing for a job that is still waiting. This script
+covers those cases. It doesn't redact secrets beyond GitHub's own masking or check an
+agent's reply. If both are kept, they should share one collector.
+
 ## Limits
 
 - It doesn't name a cause, rerun, cancel, comment or change anything.
