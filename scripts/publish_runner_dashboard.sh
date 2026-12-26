@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Collect an aggregate-only runner snapshot and optionally publish GitHub Pages.
+# Collect an aggregate-only runner snapshot and write it to a non-git output directory.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,22 +39,12 @@ else
   LOCK_DIR="$DEFAULT_STATE_DIR/runner-dashboard.lock"
   LOCK_DIR_IS_DEFAULT=true
 fi
-PUBLISH_BRANCH="${EZGHA_DASHBOARD_PUBLISH_BRANCH:-gh-pages}"
-PUBLISH_REMOTE="${EZGHA_DASHBOARD_PUBLISH_REMOTE:-https://github.com/jleechanorg/ez-gh-actions.git}"
+DEFAULT_OUTPUT_DIR="$DEFAULT_STATE_DIR/runner-dashboard"
+PUBLISH_OUTPUT_DIR="${EZGHA_DASHBOARD_OUTPUT_DIR:-$DEFAULT_OUTPUT_DIR}"
 OWNERSHIP_MARKER=".ezgha-runner-dashboard-owned"
 OWNERSHIP_CONTENT="ezgha-runner-dashboard:v1"
 PROBE_TIMEOUT_SECONDS="${EZGHA_DASHBOARD_PROBE_TIMEOUT_SECONDS:-45}"
-GIT_TIMEOUT_SECONDS="${EZGHA_DASHBOARD_GIT_TIMEOUT_SECONDS:-120}"
-PUBLISH_PATHS=(
-  .nojekyll
-  "$OWNERSHIP_MARKER"
-  dashboard.js
-  index.html
-  status.json
-  style.css
-)
 WORK_DIR=""
-PUBLISH_DIR=""
 SITE_STAGE_DIR=""
 SITE_BACKUP_DIR=""
 SITE_OUTPUT_DIR=""
@@ -78,7 +68,6 @@ cleanup() {
   fi
   [[ -z "$SITE_STAGE_DIR" ]] || rm -rf "$SITE_STAGE_DIR"
   [[ -z "$WORK_DIR" ]] || rm -rf "$WORK_DIR"
-  [[ -z "$PUBLISH_DIR" ]] || rm -rf "$PUBLISH_DIR"
   [[ ! -f "$LOCK_DIR/owner.pid" ]] || owner_pid="$(cat "$LOCK_DIR/owner.pid" 2>/dev/null || true)"
   [[ ! -f "$LOCK_DIR/owner.identity" ]] || owner_identity="$(cat "$LOCK_DIR/owner.identity" 2>/dev/null || true)"
   live_identity="$(process_identity "$$" || true)"
@@ -166,43 +155,6 @@ try:
 except (OSError, subprocess.SubprocessError):
     with open(output, "w", encoding="utf-8") as handle:
         handle.write("{}\n")
-PY
-}
-
-run_bounded() {
-  local seconds="$1"
-  shift
-  python3 - "$seconds" "$@" <<'PY'
-import os
-import signal
-import subprocess
-import sys
-
-try:
-    process = subprocess.Popen(
-        sys.argv[2:],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    try:
-        returncode = process.wait(timeout=int(sys.argv[1]))
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGTERM)
-        try:
-            process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            pass
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait()
-        raise
-    if returncode != 0:
-        raise subprocess.CalledProcessError(returncode, sys.argv[2:])
-except (OSError, subprocess.SubprocessError):
-    raise SystemExit(1)
 PY
 }
 
@@ -361,28 +313,58 @@ PY
 }
 
 collect_site() {
-  local output_dir="$1" output_parent output_name
+  local output_dir="$1" write_marker="${2:-false}" output_parent output_name marker_path backup_dir
+  while [[ "$output_dir" == */ && "$output_dir" != "/" ]]; do
+    output_dir="${output_dir%/}"
+  done
+  if [[ -z "$output_dir" || "$output_dir" == "/" ]]; then
+    echo "refusing empty or root output directory" >&2
+    exit 1
+  fi
   [[ ! -L "$output_dir" ]] || {
-    echo "refusing symlink collect-only output" >&2
+    echo "refusing symlink output directory" >&2
     exit 1
   }
   output_parent="$(dirname "$output_dir")"
   output_name="$(basename "$output_dir")"
+  if [[ "$output_name" == "." || "$output_name" == ".." ]]; then
+    echo "refusing relative dot output directory" >&2
+    exit 1
+  fi
+  if [[ -e "$output_dir" ]]; then
+    [[ -d "$output_dir" ]] || {
+      echo "refusing non-directory output path" >&2
+      exit 1
+    }
+    if [[ "$write_marker" == true ]]; then
+      marker_path="$output_dir/$OWNERSHIP_MARKER"
+      if [[ ! -f "$marker_path" || -L "$marker_path" || ! -r "$marker_path" ]] ||
+        [[ "$(cat "$marker_path")" != "$OWNERSHIP_CONTENT" ]]; then
+        echo "refusing existing output directory without dashboard ownership marker" >&2
+        exit 1
+      fi
+    fi
+  fi
   mkdir -p "$output_parent"
   SITE_OUTPUT_DIR="$output_dir"
   SITE_STAGE_DIR="$(mktemp -d "$output_parent/.${output_name}.tmp.XXXXXX")"
   build_site "$SITE_STAGE_DIR"
+  if [[ "$write_marker" == true ]]; then
+    printf '%s\n' "$OWNERSHIP_CONTENT" > "$SITE_STAGE_DIR/$OWNERSHIP_MARKER"
+    chmod 0644 "$SITE_STAGE_DIR/$OWNERSHIP_MARKER"
+  fi
 
   if [[ -e "$output_dir" ]]; then
-    [[ -d "$output_dir" ]] || {
-      echo "refusing non-directory collect-only output" >&2
+    backup_dir="$output_parent/.${output_name}.backup.$$"
+    [[ ! -e "$backup_dir" && ! -L "$backup_dir" ]] || {
+      echo "stale output backup path exists: $backup_dir" >&2
       exit 1
     }
-    SITE_BACKUP_DIR="$output_parent/.${output_name}.backup.$$"
-    mv "$output_dir" "$SITE_BACKUP_DIR"
+    mv "$output_dir" "$backup_dir"
+    SITE_BACKUP_DIR="$backup_dir"
   fi
   if ! mv "$SITE_STAGE_DIR" "$output_dir"; then
-    echo "could not replace collect-only output" >&2
+    echo "could not replace output directory" >&2
     exit 1
   fi
   SITE_STAGE_DIR=""
@@ -391,66 +373,20 @@ collect_site() {
   SITE_OUTPUT_DIR=""
 }
 
-validate_remote() {
-  case "$PUBLISH_REMOTE" in
-    https://github.com/*|git@github.com:*) return ;;
-    *)
-      if [[ "${EZGHA_DASHBOARD_ALLOW_LOCAL_REMOTE:-0}" == "1" ]]; then
-        return
-      fi
-      echo "refusing non-GitHub publish remote" >&2
-      exit 1
-      ;;
-  esac
-}
-
 publish_site() {
-  local actual_paths expected_paths
-  validate_remote
-  PUBLISH_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ezgha-dashboard-publish.XXXXXX")"
-  if ! run_bounded "$GIT_TIMEOUT_SECONDS" git clone --quiet "$PUBLISH_REMOTE" "$PUBLISH_DIR"; then
-    echo "could not create isolated publish checkout" >&2
-    exit 1
+  local target_dir="$PUBLISH_OUTPUT_DIR"
+  if [[ -n "${EZGHA_DASHBOARD_PUBLISH_REMOTE:-}" || -n "${EZGHA_DASHBOARD_PUBLISH_BRANCH:-}" ]]; then
+    echo "git/gh-pages publishing was removed; unset EZGHA_DASHBOARD_PUBLISH_REMOTE/EZGHA_DASHBOARD_PUBLISH_BRANCH and use EZGHA_DASHBOARD_OUTPUT_DIR" >&2
+    exit 64
   fi
-
-  if git -C "$PUBLISH_DIR" show-ref --verify --quiet "refs/remotes/origin/$PUBLISH_BRANCH"; then
-    git -C "$PUBLISH_DIR" switch --quiet --track -c "$PUBLISH_BRANCH" "origin/$PUBLISH_BRANCH"
-    [[ -z "$(git -C "$PUBLISH_DIR" status --porcelain)" ]] || {
-      echo "refusing dirty isolated publish checkout" >&2
-      exit 1
-    }
-    if [[ ! -f "$PUBLISH_DIR/$OWNERSHIP_MARKER" || -L "$PUBLISH_DIR/$OWNERSHIP_MARKER" ]] ||
-      [[ "$(cat "$PUBLISH_DIR/$OWNERSHIP_MARKER")" != "$OWNERSHIP_CONTENT" ]]; then
-      echo "refusing existing branch without dashboard ownership marker" >&2
-      exit 1
-    fi
-    git -C "$PUBLISH_DIR" rm -rf --quiet -- .
-  else
-    git -C "$PUBLISH_DIR" switch --quiet --orphan "$PUBLISH_BRANCH"
-    git -C "$PUBLISH_DIR" rm -rf --quiet . >/dev/null 2>&1 || true
-    [[ -z "$(git -C "$PUBLISH_DIR" status --porcelain)" ]] || {
-      echo "refusing dirty isolated publish checkout" >&2
-      exit 1
-    }
+  while [[ "$target_dir" == */ && "$target_dir" != "/" ]]; do
+    target_dir="${target_dir%/}"
+  done
+  if [[ "$target_dir" == "$DEFAULT_OUTPUT_DIR" ]]; then
+    mkdir -p "$DEFAULT_STATE_DIR"
+    chmod 0700 "$DEFAULT_STATE_DIR"
   fi
-
-  build_site "$PUBLISH_DIR"
-  printf '%s\n' "$OWNERSHIP_CONTENT" > "$PUBLISH_DIR/$OWNERSHIP_MARKER"
-  git -C "$PUBLISH_DIR" add -- "${PUBLISH_PATHS[@]}"
-  actual_paths="$(git -C "$PUBLISH_DIR" ls-files | LC_ALL=C sort)"
-  expected_paths="$(printf '%s\n' "${PUBLISH_PATHS[@]}" | LC_ALL=C sort)"
-  [[ "$actual_paths" == "$expected_paths" ]] || {
-    echo "refusing publish branch outside dashboard allowlist" >&2
-    exit 1
-  }
-  if git -C "$PUBLISH_DIR" diff --cached --quiet; then
-    return
-  fi
-  git -C "$PUBLISH_DIR" commit --quiet -m "chore(runner-dashboard): publish status"
-  if ! run_bounded "$GIT_TIMEOUT_SECONDS" git -C "$PUBLISH_DIR" push --quiet origin "HEAD:$PUBLISH_BRANCH"; then
-    echo "dashboard push was rejected, failed, or timed out" >&2
-    exit 1
-  fi
+  collect_site "$target_dir" true
 }
 
 [[ $# -ge 1 ]] || { usage; exit 64; }
