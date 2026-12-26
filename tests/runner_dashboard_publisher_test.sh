@@ -63,10 +63,10 @@ chmod +x "$LATENCY_FIXTURE"
 export EZGHA_DASHBOARD_LATENCY_PROBE_CMD="python3 $LATENCY_FIXTURE"
 
 write_probe() {
-  local path="$1" host_class="$2" configured="$3" executing="$4"
+  local path="$1" host_class="$2" configured="$3" executing="$4" idle="${5:-1}"
   sed -n '1,$p' > "$path" <<EOF
 #!/usr/bin/env bash
-echo '{"schema_version":1,"host_class":"$host_class","sources":{"config":{"ok":true},"service":{"ok":true},"docker":{"ok":true},"process_probe":{"ok":true},"disk":{"ok":true},"watchdog_state":{"ok":true}},"fleet":{"configured":$configured,"executing":$executing,"idle":1,"cycling":0,"down":0,"reserved":$configured},"disk":{"status":"healthy"},"watchdog":{"consecutive_misses":0,"restart_after":3},"raw":"must-not-publish","host":"secret-host"}'
+echo '{"schema_version":1,"host_class":"$host_class","sources":{"config":{"ok":true},"service":{"ok":true},"docker":{"ok":true},"process_probe":{"ok":true},"disk":{"ok":true},"watchdog_state":{"ok":true}},"fleet":{"configured":$configured,"executing":$executing,"idle":$idle,"cycling":0,"down":0,"reserved":$configured},"disk":{"status":"healthy"},"watchdog":{"consecutive_misses":0,"restart_after":3},"raw":"must-not-publish","host":"secret-host"}'
 EOF
   chmod +x "$path"
 }
@@ -139,19 +139,27 @@ EZGHA_DASHBOARD_LOCK_DIR="$WORK/recollect.lock" \
 bash "$PUBLISHER" --collect-only "$SITE"
 test ! -e "$SITE/sentinel.txt"
 
-REMOTE="$WORK/dashboard.git"
-git init -q --bare "$REMOTE"
-GIT_CONFIG_GLOBAL="$WORK/gitconfig"
-git config -f "$GIT_CONFIG_GLOBAL" user.name "Runner Dashboard Test"
-git config -f "$GIT_CONFIG_GLOBAL" user.email "jleechan2015@users.noreply.github.com"
+# Poison git shim proves --publish never shells out to git or creates commits.
+POISON_BIN="$WORK/poison-bin"
+GIT_LOG="$WORK/git-invocations.log"
+mkdir -p "$POISON_BIN"
+cat > "$POISON_BIN/git" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$GIT_LOG"
+echo "unexpected git invocation during non-git publish: \$*" >&2
+exit 99
+SH
+chmod +x "$POISON_BIN/git"
 
+PUB_HOME="$WORK/publish-home"
+mkdir -p "$PUB_HOME"
+PUB_OUT="$PUB_HOME/.local/state/ezgha/runner-dashboard"
 publish() {
-  GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" \
-  GIT_CONFIG_NOSYSTEM=1 \
-  EZGHA_DASHBOARD_ALLOW_LOCAL_REMOTE=1 \
-  EZGHA_DASHBOARD_PUBLISH_REMOTE="$REMOTE" \
-  EZGHA_DASHBOARD_PROBE_DIR="$PROBES" \
-  EZGHA_DASHBOARD_ASSET_DIR="$ROOT/dashboard" \
+  HOME="$PUB_HOME" \
+  XDG_STATE_HOME="$PUB_HOME/.local/state" \
+  PATH="$POISON_BIN:$PATH" \
+  EZGHA_DASHBOARD_PROBE_DIR="${EZGHA_DASHBOARD_PROBE_DIR:-$PROBES}" \
+  EZGHA_DASHBOARD_ASSET_DIR="${EZGHA_DASHBOARD_ASSET_DIR:-$ROOT/dashboard}" \
   EZGHA_DASHBOARD_LOCK_DIR="$WORK/publish.lock" \
   bash "$PUBLISHER" --publish
 }
@@ -164,32 +172,197 @@ EXPECTED="$(printf '%s\n' \
   index.html \
   status.json \
   style.css | LC_ALL=C sort)"
-ACTUAL="$(git --git-dir="$REMOTE" ls-tree -r --name-only gh-pages | LC_ALL=C sort)"
+ACTUAL="$(find "$PUB_OUT" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort)"
 test "$ACTUAL" = "$EXPECTED"
-test "$(git --git-dir="$REMOTE" show gh-pages:.ezgha-runner-dashboard-owned)" = \
-  "ezgha-runner-dashboard:v1"
-publish
-test "$(git --git-dir="$REMOTE" ls-tree -r --name-only gh-pages | LC_ALL=C sort)" = \
-  "$EXPECTED"
+test "$(cat "$PUB_OUT/.ezgha-runner-dashboard-owned")" = "ezgha-runner-dashboard:v1"
+if MODE="$(stat -f %Lp "$PUB_HOME/.local/state/ezgha" 2>/dev/null)"; then
+  :
+else
+  MODE="$(stat -c %a "$PUB_HOME/.local/state/ezgha")"
+fi
+test "$MODE" = "700"
+test ! -e "$GIT_LOG"
 
-SEED="$WORK/seed"
-git init -q "$SEED"
-git -C "$SEED" config user.name "Runner Dashboard Test"
-git -C "$SEED" config user.email "jleechan2015@users.noreply.github.com"
-printf 'existing public content\n' > "$SEED/existing.html"
-git -C "$SEED" add existing.html
-git -C "$SEED" commit -qm "seed unowned branch"
-git -C "$SEED" remote add origin "$REMOTE"
-git -C "$SEED" push -q origin HEAD:legacy-pages
+# Second publish atomically updates status.json in place with zero git calls and no leftovers.
+write_probe "$PROBES/linux.sh" linux 20 18 2
+publish
+test "$(find "$PUB_OUT" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort)" = "$EXPECTED"
+python3 - "$PUB_OUT/status.json" <<'PY'
+import json, sys
+doc = json.loads(open(sys.argv[1], encoding="utf-8").read())
+assert doc["reconciliation"]["active_job_slots_occupied"] == 21, doc["reconciliation"]
+PY
+LEFTOVERS="$(find "$PUB_HOME/.local/state/ezgha" -mindepth 1 -maxdepth 1 -name '.runner-dashboard.*')"
+test -z "$LEFTOVERS"
+test ! -e "$GIT_LOG"
+
+# Failed publish preserves prior published site intact.
+PREV_STATUS="$(cat "$PUB_OUT/status.json")"
 set +e
-OUTPUT="$({
-  EZGHA_DASHBOARD_PUBLISH_BRANCH=legacy-pages publish
-} 2>&1)"
+EZGHA_DASHBOARD_ASSET_DIR="$WORK/missing-assets" publish >/dev/null 2>&1
+FAIL_RC=$?
+set -e
+test "$FAIL_RC" -ne 0
+test "$(cat "$PUB_OUT/status.json")" = "$PREV_STATUS"
+test "$(cat "$PUB_OUT/.ezgha-runner-dashboard-owned")" = "ezgha-runner-dashboard:v1"
+
+# Restore probe fixture for remaining tests.
+write_probe "$PROBES/linux.sh" linux 20 19
+
+# Custom output directory with spaces works cleanly.
+SPACE_OUT="$WORK/dir with spaces/dashboard site"
+EZGHA_DASHBOARD_OUTPUT_DIR="$SPACE_OUT" publish
+test "$(cat "$SPACE_OUT/.ezgha-runner-dashboard-owned")" = "ezgha-runner-dashboard:v1"
+test -f "$SPACE_OUT/status.json"
+
+# Unowned directory (with content, empty, wrong marker, or symlinked marker) fails closed.
+UNOWNED_OUT="$WORK/unowned-site"
+mkdir -p "$UNOWNED_OUT"
+printf 'existing public content\n' > "$UNOWNED_OUT/existing.html"
+set +e
+OUTPUT="$(EZGHA_DASHBOARD_OUTPUT_DIR="$UNOWNED_OUT" publish 2>&1)"
 STATUS=$?
 set -e
 test "$STATUS" -ne 0
 [[ "$OUTPUT" == *"ownership marker"* ]]
-test "$(git --git-dir="$REMOTE" show legacy-pages:existing.html)" = "existing public content"
+test "$(cat "$UNOWNED_OUT/existing.html")" = "existing public content"
+
+EMPTY_UNOWNED="$WORK/empty-unowned-site"
+mkdir -p "$EMPTY_UNOWNED"
+set +e
+OUTPUT="$(EZGHA_DASHBOARD_OUTPUT_DIR="$EMPTY_UNOWNED" publish 2>&1)"
+STATUS=$?
+set -e
+test "$STATUS" -ne 0
+[[ "$OUTPUT" == *"ownership marker"* ]]
+
+WRONG_MARKER="$WORK/wrong-marker-site"
+mkdir -p "$WRONG_MARKER"
+printf 'other-owner:v1\n' > "$WRONG_MARKER/.ezgha-runner-dashboard-owned"
+set +e
+OUTPUT="$(EZGHA_DASHBOARD_OUTPUT_DIR="$WRONG_MARKER" publish 2>&1)"
+STATUS=$?
+set -e
+test "$STATUS" -ne 0
+[[ "$OUTPUT" == *"ownership marker"* ]]
+
+SYMLINK_MARKER_DIR="$WORK/symlink-marker-site"
+mkdir -p "$SYMLINK_MARKER_DIR"
+printf 'ezgha-runner-dashboard:v1\n' > "$WORK/real-marker"
+ln -s "$WORK/real-marker" "$SYMLINK_MARKER_DIR/.ezgha-runner-dashboard-owned"
+set +e
+OUTPUT="$(EZGHA_DASHBOARD_OUTPUT_DIR="$SYMLINK_MARKER_DIR" publish 2>&1)"
+STATUS=$?
+set -e
+test "$STATUS" -ne 0
+[[ "$OUTPUT" == *"ownership marker"* ]]
+
+# Stale backup path collision exits without deleting the stale backup or existing site.
+STALE_TARGET="$WORK/stale-target"
+EZGHA_DASHBOARD_OUTPUT_DIR="$STALE_TARGET" publish
+STALE_PREV_STATUS="$(cat "$STALE_TARGET/status.json")"
+STALE_PROBES="$WORK/stale-probes"
+mkdir -p "$STALE_PROBES"
+cp "$PROBES/linux.sh" "$STALE_PROBES/linux.sh"
+cat > "$STALE_PROBES/mac.sh" <<SH
+#!/usr/bin/env bash
+pub_pid="\$(ps -o ppid= -p "\$PPID" | tr -d '[:space:]')"
+backup="$WORK/.stale-target.backup.\$pub_pid"
+mkdir -p "\$backup"
+printf 'preserve-stale-backup\n' > "\$backup/keep.txt"
+printf '%s\n' "\$backup" > "$WORK/stale-backup-path"
+"$PROBES/mac.sh"
+SH
+chmod +x "$STALE_PROBES/mac.sh"
+set +e
+OUTPUT="$(EZGHA_DASHBOARD_PROBE_DIR="$STALE_PROBES" \
+  EZGHA_DASHBOARD_OUTPUT_DIR="$STALE_TARGET" publish 2>&1)"
+STALE_RC=$?
+set -e
+test "$STALE_RC" -ne 0
+[[ "$OUTPUT" == *"stale output backup path exists"* ]]
+STALE_BACKUP_PATH="$(cat "$WORK/stale-backup-path")"
+test "$(cat "$STALE_BACKUP_PATH/keep.txt")" = "preserve-stale-backup"
+test "$(cat "$STALE_TARGET/status.json")" = "$STALE_PREV_STATUS"
+test -z "$(find "$WORK" -mindepth 1 -maxdepth 1 -name '.stale-target.tmp.*')"
+
+# Output dir appearing unowned during build_site fails closed without overwriting or deleting it.
+RACE_TARGET="$WORK/race-target"
+RACE_PROBES="$WORK/race-probes"
+mkdir -p "$RACE_PROBES"
+cp "$PROBES/linux.sh" "$RACE_PROBES/linux.sh"
+cat > "$RACE_PROBES/mac.sh" <<SH
+#!/usr/bin/env bash
+mkdir -p "$RACE_TARGET"
+printf 'created-during-build\n' > "$RACE_TARGET/existing.html"
+"$PROBES/mac.sh"
+SH
+chmod +x "$RACE_PROBES/mac.sh"
+set +e
+OUTPUT="$(EZGHA_DASHBOARD_PROBE_DIR="$RACE_PROBES" \
+  EZGHA_DASHBOARD_OUTPUT_DIR="$RACE_TARGET" publish 2>&1)"
+RACE_RC=$?
+set -e
+test "$RACE_RC" -ne 0
+[[ "$OUTPUT" == *"ownership marker"* ]]
+test "$(cat "$RACE_TARGET/existing.html")" = "created-during-build"
+test -z "$(find "$WORK" -mindepth 1 -maxdepth 1 -name '.race-target.*')"
+
+# Trailing slash on XDG_STATE_HOME still enforces 0700 on default state dir.
+SLASH_HOME="$WORK/slash-home"
+mkdir -p "$SLASH_HOME"
+HOME="$SLASH_HOME" \
+XDG_STATE_HOME="$SLASH_HOME/.local/state/" \
+PATH="$POISON_BIN:$PATH" \
+EZGHA_DASHBOARD_PROBE_DIR="$PROBES" \
+EZGHA_DASHBOARD_ASSET_DIR="$ROOT/dashboard" \
+EZGHA_DASHBOARD_LOCK_DIR="$WORK/slash.lock" \
+EZGHA_DASHBOARD_OUTPUT_DIR="$SLASH_HOME/.local/state/ezgha/runner-dashboard" \
+bash "$PUBLISHER" --publish
+if MODE="$(stat -f %Lp "$SLASH_HOME/.local/state/ezgha" 2>/dev/null)"; then
+  :
+else
+  MODE="$(stat -c %a "$SLASH_HOME/.local/state/ezgha")"
+fi
+test "$MODE" = "700"
+
+# Symlinks (with or without trailing slash), broken symlinks, whitespace, files, root, and dot paths fail closed.
+LINK_OUT="$WORK/link-site"
+ln -s "$SPACE_OUT" "$LINK_OUT"
+for bad_out in "$LINK_OUT" "$LINK_OUT/" "$WORK/broken-link" / . .. "   "; do
+  if [[ "$bad_out" == "$WORK/broken-link" ]]; then
+    ln -s "$WORK/nonexistent-target" "$bad_out"
+  fi
+  set +e
+  EZGHA_DASHBOARD_OUTPUT_DIR="$bad_out" publish >/dev/null 2>&1
+  BAD_RC=$?
+  set -e
+  test "$BAD_RC" -ne 0
+done
+FILE_OUT="$WORK/file-site"
+printf 'not a dir\n' > "$FILE_OUT"
+set +e
+EZGHA_DASHBOARD_OUTPUT_DIR="$FILE_OUT" publish >/dev/null 2>&1
+FILE_RC=$?
+set -e
+test "$FILE_RC" -ne 0
+test "$(cat "$FILE_OUT")" = "not a dir"
+
+# Deprecated git-publishing env vars fail closed without invoking git.
+for env_key in EZGHA_DASHBOARD_PUBLISH_REMOTE EZGHA_DASHBOARD_PUBLISH_BRANCH; do
+  set +e
+  # shellcheck disable=SC2016
+  OUTPUT="$(env "$env_key=legacy" bash -c '
+    HOME="$1" XDG_STATE_HOME="$1/.local/state" PATH="$2:$PATH" \
+    EZGHA_DASHBOARD_PROBE_DIR="$3" EZGHA_DASHBOARD_ASSET_DIR="$4" \
+    EZGHA_DASHBOARD_LOCK_DIR="$5" bash "$6" --publish
+  ' _ "$PUB_HOME" "$POISON_BIN" "$PROBES" "$ROOT/dashboard" "$WORK/legacy-env.lock" "$PUBLISHER" 2>&1)"
+  LEGACY_RC=$?
+  set -e
+  test "$LEGACY_RC" -eq 64
+  [[ "$OUTPUT" == *"EZGHA_DASHBOARD_OUTPUT_DIR"* ]]
+done
+test ! -e "$GIT_LOG"
 
 TREE_PROBES="$WORK/tree-probes"
 mkdir -p "$TREE_PROBES"
