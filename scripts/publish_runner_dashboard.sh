@@ -31,7 +31,11 @@ PROBE_DIR="${EZGHA_DASHBOARD_PROBE_DIR:-}"
 REMOTE_LINUX_HOST="${EZGHA_DASHBOARD_LINUX_HOST:-jeff-ubuntu}"
 # shellcheck disable=SC2016  # Expand HOME on the remote host, not the publisher.
 REMOTE_SCRIPTS_DIR='$HOME/.local/libexec/ezgha'
-DEFAULT_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ezgha"
+STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+while [[ "$STATE_HOME" == */ && "$STATE_HOME" != "/" ]]; do
+  STATE_HOME="${STATE_HOME%/}"
+done
+DEFAULT_STATE_DIR="${STATE_HOME%/}/ezgha"
 LOCK_DIR_IS_DEFAULT=false
 if [[ -n "${EZGHA_DASHBOARD_LOCK_DIR:-}" ]]; then
   LOCK_DIR="$EZGHA_DASHBOARD_LOCK_DIR"
@@ -60,7 +64,7 @@ process_identity() {
 cleanup() {
   local owner_pid="" owner_identity="" live_identity=""
   if [[ -n "$SITE_BACKUP_DIR" && -e "$SITE_BACKUP_DIR" ]]; then
-    if [[ -n "$SITE_OUTPUT_DIR" && ! -e "$SITE_OUTPUT_DIR" ]]; then
+    if [[ -n "$SITE_OUTPUT_DIR" && ! -e "$SITE_OUTPUT_DIR" && ! -L "$SITE_OUTPUT_DIR" ]]; then
       mv "$SITE_BACKUP_DIR" "$SITE_OUTPUT_DIR"
     else
       rm -rf "$SITE_BACKUP_DIR"
@@ -312,25 +316,12 @@ PY
   WORK_DIR=""
 }
 
-collect_site() {
-  local output_dir="$1" write_marker="${2:-false}" output_parent output_name marker_path backup_dir
-  while [[ "$output_dir" == */ && "$output_dir" != "/" ]]; do
-    output_dir="${output_dir%/}"
-  done
-  if [[ -z "$output_dir" || "$output_dir" == "/" ]]; then
-    echo "refusing empty or root output directory" >&2
-    exit 1
-  fi
+validate_output_dir() {
+  local output_dir="$1" write_marker="$2" marker_path
   [[ ! -L "$output_dir" ]] || {
     echo "refusing symlink output directory" >&2
     exit 1
   }
-  output_parent="$(dirname "$output_dir")"
-  output_name="$(basename "$output_dir")"
-  if [[ "$output_name" == "." || "$output_name" == ".." ]]; then
-    echo "refusing relative dot output directory" >&2
-    exit 1
-  fi
   if [[ -e "$output_dir" ]]; then
     [[ -d "$output_dir" ]] || {
       echo "refusing non-directory output path" >&2
@@ -345,6 +336,24 @@ collect_site() {
       fi
     fi
   fi
+}
+
+collect_site() {
+  local output_dir="$1" write_marker="${2:-false}" output_parent output_name backup_dir
+  while [[ "$output_dir" == */ && "$output_dir" != "/" ]]; do
+    output_dir="${output_dir%/}"
+  done
+  if [[ -z "$output_dir" || "$output_dir" == "/" || "$output_dir" =~ ^[[:space:]]+$ ]]; then
+    echo "refusing empty, whitespace, or root output directory" >&2
+    exit 1
+  fi
+  output_parent="$(dirname "$output_dir")"
+  output_name="$(basename "$output_dir")"
+  if [[ "$output_name" == "." || "$output_name" == ".." ]]; then
+    echo "refusing relative dot output directory" >&2
+    exit 1
+  fi
+  validate_output_dir "$output_dir" "$write_marker"
   mkdir -p "$output_parent"
   SITE_OUTPUT_DIR="$output_dir"
   SITE_STAGE_DIR="$(mktemp -d "$output_parent/.${output_name}.tmp.XXXXXX")"
@@ -354,7 +363,8 @@ collect_site() {
     chmod 0644 "$SITE_STAGE_DIR/$OWNERSHIP_MARKER"
   fi
 
-  if [[ -e "$output_dir" ]]; then
+  if [[ -e "$output_dir" || -L "$output_dir" ]]; then
+    validate_output_dir "$output_dir" "$write_marker"
     backup_dir="$output_parent/.${output_name}.backup.$$"
     [[ ! -e "$backup_dir" && ! -L "$backup_dir" ]] || {
       echo "stale output backup path exists: $backup_dir" >&2

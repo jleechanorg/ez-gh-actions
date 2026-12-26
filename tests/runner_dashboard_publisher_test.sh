@@ -158,7 +158,7 @@ publish() {
   HOME="$PUB_HOME" \
   XDG_STATE_HOME="$PUB_HOME/.local/state" \
   PATH="$POISON_BIN:$PATH" \
-  EZGHA_DASHBOARD_PROBE_DIR="$PROBES" \
+  EZGHA_DASHBOARD_PROBE_DIR="${EZGHA_DASHBOARD_PROBE_DIR:-$PROBES}" \
   EZGHA_DASHBOARD_ASSET_DIR="${EZGHA_DASHBOARD_ASSET_DIR:-$ROOT/dashboard}" \
   EZGHA_DASHBOARD_LOCK_DIR="$WORK/publish.lock" \
   bash "$PUBLISHER" --publish
@@ -257,10 +257,79 @@ set -e
 test "$STATUS" -ne 0
 [[ "$OUTPUT" == *"ownership marker"* ]]
 
-# Symlinks (with or without trailing slash), broken symlinks, files, root, and dot paths fail closed.
+# Stale backup path collision exits without deleting the stale backup or existing site.
+STALE_TARGET="$WORK/stale-target"
+EZGHA_DASHBOARD_OUTPUT_DIR="$STALE_TARGET" publish
+STALE_PREV_STATUS="$(cat "$STALE_TARGET/status.json")"
+STALE_PROBES="$WORK/stale-probes"
+mkdir -p "$STALE_PROBES"
+cp "$PROBES/linux.sh" "$STALE_PROBES/linux.sh"
+cat > "$STALE_PROBES/mac.sh" <<SH
+#!/usr/bin/env bash
+pub_pid="\$(ps -o ppid= -p "\$PPID" | tr -d '[:space:]')"
+backup="$WORK/.stale-target.backup.\$pub_pid"
+mkdir -p "\$backup"
+printf 'preserve-stale-backup\n' > "\$backup/keep.txt"
+printf '%s\n' "\$backup" > "$WORK/stale-backup-path"
+"$PROBES/mac.sh"
+SH
+chmod +x "$STALE_PROBES/mac.sh"
+set +e
+OUTPUT="$(EZGHA_DASHBOARD_PROBE_DIR="$STALE_PROBES" \
+  EZGHA_DASHBOARD_OUTPUT_DIR="$STALE_TARGET" publish 2>&1)"
+STALE_RC=$?
+set -e
+test "$STALE_RC" -ne 0
+[[ "$OUTPUT" == *"stale output backup path exists"* ]]
+STALE_BACKUP_PATH="$(cat "$WORK/stale-backup-path")"
+test "$(cat "$STALE_BACKUP_PATH/keep.txt")" = "preserve-stale-backup"
+test "$(cat "$STALE_TARGET/status.json")" = "$STALE_PREV_STATUS"
+test -z "$(find "$WORK" -mindepth 1 -maxdepth 1 -name '.stale-target.tmp.*')"
+
+# Output dir appearing unowned during build_site fails closed without overwriting or deleting it.
+RACE_TARGET="$WORK/race-target"
+RACE_PROBES="$WORK/race-probes"
+mkdir -p "$RACE_PROBES"
+cp "$PROBES/linux.sh" "$RACE_PROBES/linux.sh"
+cat > "$RACE_PROBES/mac.sh" <<SH
+#!/usr/bin/env bash
+mkdir -p "$RACE_TARGET"
+printf 'created-during-build\n' > "$RACE_TARGET/existing.html"
+"$PROBES/mac.sh"
+SH
+chmod +x "$RACE_PROBES/mac.sh"
+set +e
+OUTPUT="$(EZGHA_DASHBOARD_PROBE_DIR="$RACE_PROBES" \
+  EZGHA_DASHBOARD_OUTPUT_DIR="$RACE_TARGET" publish 2>&1)"
+RACE_RC=$?
+set -e
+test "$RACE_RC" -ne 0
+[[ "$OUTPUT" == *"ownership marker"* ]]
+test "$(cat "$RACE_TARGET/existing.html")" = "created-during-build"
+test -z "$(find "$WORK" -mindepth 1 -maxdepth 1 -name '.race-target.*')"
+
+# Trailing slash on XDG_STATE_HOME still enforces 0700 on default state dir.
+SLASH_HOME="$WORK/slash-home"
+mkdir -p "$SLASH_HOME"
+HOME="$SLASH_HOME" \
+XDG_STATE_HOME="$SLASH_HOME/.local/state/" \
+PATH="$POISON_BIN:$PATH" \
+EZGHA_DASHBOARD_PROBE_DIR="$PROBES" \
+EZGHA_DASHBOARD_ASSET_DIR="$ROOT/dashboard" \
+EZGHA_DASHBOARD_LOCK_DIR="$WORK/slash.lock" \
+EZGHA_DASHBOARD_OUTPUT_DIR="$SLASH_HOME/.local/state/ezgha/runner-dashboard" \
+bash "$PUBLISHER" --publish
+if MODE="$(stat -f %Lp "$SLASH_HOME/.local/state/ezgha" 2>/dev/null)"; then
+  :
+else
+  MODE="$(stat -c %a "$SLASH_HOME/.local/state/ezgha")"
+fi
+test "$MODE" = "700"
+
+# Symlinks (with or without trailing slash), broken symlinks, whitespace, files, root, and dot paths fail closed.
 LINK_OUT="$WORK/link-site"
 ln -s "$SPACE_OUT" "$LINK_OUT"
-for bad_out in "$LINK_OUT" "$LINK_OUT/" "$WORK/broken-link" / . ..; do
+for bad_out in "$LINK_OUT" "$LINK_OUT/" "$WORK/broken-link" / . .. "   "; do
   if [[ "$bad_out" == "$WORK/broken-link" ]]; then
     ln -s "$WORK/nonexistent-target" "$bad_out"
   fi
