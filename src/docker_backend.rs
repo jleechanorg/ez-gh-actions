@@ -41,8 +41,15 @@ const DISK_MEASURE_STRIKES: u32 = 2;
 /// observability-only: `limits.min_free_disk_gb` remains the admission floor.
 const MACOS_HOST_DISK_PRESSURE_ALERT_GB: u64 = 40;
 const DISK_PROBE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_LINUX_DOCKER_ROOT: &str = "/var/lib/docker";
 static DISK_PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
 static CONSECUTIVE_DISK_NONE: AtomicU32 = AtomicU32::new(0);
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LinuxDaemonStorage {
+    NativeRoot(String),
+    InVm,
+}
+static LINUX_DAEMON_STORAGE: Mutex<Option<LinuxDaemonStorage>> = Mutex::new(None);
 /// Once a failure-ladder transition cannot be persisted, the on-disk ledger
 /// is stale and the daemon must not admit another external start against it.
 /// This latch intentionally lasts for the daemon lifetime; process restart is
@@ -467,18 +474,23 @@ fn live_runners_last_run_id(live_runners: &[github::RunnerInfo], runner_id: u64)
 /// `ReclaimRecord`. `0` is a deliberate signal, not a failure — the field
 /// is forensic, not load-bearing.
 fn container_peak_rss_mb(container_name: &str) -> u64 {
+    container_peak_rss_mb_with_timeout(container_name, LOCAL_TOP_TIMEOUT)
+}
+
+fn container_peak_rss_mb_with_timeout(container_name: &str, timeout: Duration) -> u64 {
     // `docker stats` parses cleanly with `--no-stream --format '{{.MemUsage}}'`
     // which yields strings like "123.4MiB / 7.7GiB" or "0B / 7.7GiB".
-    let out = match docker_cmd()
-        .args([
-            "stats",
-            "--no-stream",
-            "--format",
-            "{{.MemUsage}}",
-            container_name,
-        ])
-        .output()
-    {
+    // Bound it with a short timeout so a wedged container cannot stall
+    // `release_stale_slots` during refill.
+    let mut cmd = docker_cmd();
+    cmd.args([
+        "stats",
+        "--no-stream",
+        "--format",
+        "{{.MemUsage}}",
+        container_name,
+    ]);
+    let out = match run_docker_with_timeout(cmd, "measuring container peak RSS", timeout) {
         Ok(o) if o.status.success() => o,
         _ => return 0,
     };
@@ -4801,14 +4813,130 @@ impl Drop for ProbeContainerGuard {
     }
 }
 
-/// Free disk in GB as seen by the docker DAEMON, measured from inside a
-/// container: the container's root overlay lives on the daemon's storage, so
-/// this is the disk runner jobs will actually fill. A host-side `df` would
-/// read the wrong filesystem whenever the daemon is a VM (Colima/Lima/Desktop).
+/// Free disk in GB as seen by the docker DAEMON.
+///
+/// On native Linux daemons (local system unix socket and daemon kernel matching
+/// the host kernel), read `statvfs` directly on the Docker data-root mount so
+/// disk-floor admission never spawns `ezgha-disk-probe-*` containers, never
+/// leaks `Created` containers on timeout/contention, and cannot be stalled by
+/// a slow daemon or broken containerd snapshot metadata.
+///
+/// On VM-backed hosts (macOS Colima/Lima/Docker Desktop, Linux VM daemons, or
+/// remote `DOCKER_HOST_OVERRIDE`), keep the container `df` probe so we measure
+/// the daemon's overlay filesystem rather than the outer host filesystem.
 pub fn free_disk_gb(image: &str) -> Option<u64> {
     #[cfg(test)]
     if let Some(free) = *TEST_FREE_DISK_GB.lock().unwrap() {
         return free;
+    }
+
+    let endpoint_override = env::var("DOCKER_HOST_OVERRIDE").ok();
+    free_disk_gb_with_endpoint(image, endpoint_override.as_deref())
+}
+
+fn is_local_linux_docker_endpoint(override_host: Option<&str>) -> bool {
+    // Match `platform::configure_docker_endpoint`: whitespace-only counts as
+    // unset, while non-empty values are passed verbatim to `docker --host`.
+    match override_host.filter(|s| !s.trim().is_empty()) {
+        None => true,
+        Some("unix:///var/run/docker.sock") | Some("unix:///run/docker.sock") => true,
+        Some(_) => false,
+    }
+}
+
+fn parse_linux_daemon_storage(info_line: &str, host_kernel: &str) -> Option<LinuxDaemonStorage> {
+    let host_kernel = host_kernel.trim();
+    let mut parts = info_line.trim_end_matches(['\r', '\n']).splitn(2, '\t');
+    let daemon_kernel = parts.next()?.trim();
+    let docker_root_dir = parts.next()?.trim();
+    if host_kernel.is_empty() || daemon_kernel.is_empty() {
+        return None;
+    }
+    if daemon_kernel != host_kernel {
+        return Some(LinuxDaemonStorage::InVm);
+    }
+    if docker_root_dir.is_empty() {
+        return None;
+    }
+    Some(LinuxDaemonStorage::NativeRoot(docker_root_dir.to_string()))
+}
+
+fn probe_linux_daemon_storage() -> Option<LinuxDaemonStorage> {
+    let mut cmd = docker_cmd();
+    cmd.args(["info", "--format", "{{.KernelVersion}}\t{{.DockerRootDir}}"]);
+    let out = run_docker_with_timeout(cmd, "probing docker daemon storage root", LOCAL_TOP_TIMEOUT)
+        .ok()
+        .filter(|o| o.status.success())?;
+    let info_line = String::from_utf8_lossy(&out.stdout);
+    let host_out = Command::new("uname")
+        .arg("-r")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let host_kernel = String::from_utf8_lossy(&host_out.stdout);
+    parse_linux_daemon_storage(&info_line, &host_kernel)
+}
+
+fn free_disk_gb_with_endpoint(image: &str, endpoint_override: Option<&str>) -> Option<u64> {
+    if !is_macos_host() && is_local_linux_docker_endpoint(endpoint_override) {
+        let cached = LINUX_DAEMON_STORAGE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        match cached {
+            Some(LinuxDaemonStorage::NativeRoot(root)) => {
+                let free = statvfs_free_disk_gb(&root);
+                if free.is_none() {
+                    // Never fall back to `/`: clear the cached root so the next
+                    // cycle re-probes `docker info`, and fail closed this tick.
+                    *LINUX_DAEMON_STORAGE
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = None;
+                    eprintln!(
+                        "warning: statvfs failed for cached docker data-root {root}; \
+                         clearing cache to re-probe docker info next cycle"
+                    );
+                }
+                return free;
+            }
+            Some(LinuxDaemonStorage::InVm) => {
+                return free_disk_gb_with_timeout(image, DOCKER_TIMEOUT);
+            }
+            None => match probe_linux_daemon_storage() {
+                Some(LinuxDaemonStorage::NativeRoot(root)) => {
+                    let free = statvfs_free_disk_gb(&root);
+                    if free.is_some() {
+                        *LINUX_DAEMON_STORAGE
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner()) =
+                            Some(LinuxDaemonStorage::NativeRoot(root));
+                    } else {
+                        eprintln!(
+                            "warning: statvfs failed for probed docker data-root {root}; \
+                             not caching"
+                        );
+                    }
+                    return free;
+                }
+                Some(LinuxDaemonStorage::InVm) => {
+                    *LINUX_DAEMON_STORAGE
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = Some(LinuxDaemonStorage::InVm);
+                    return free_disk_gb_with_timeout(image, DOCKER_TIMEOUT);
+                }
+                None => {
+                    // Do not cache transient probe failures and do not fall back
+                    // silently to `/`: try the default local Docker data-root
+                    // with an explicit warning so a wedged daemon cannot pause
+                    // a standard host while a missing data-root fails closed.
+                    eprintln!(
+                        "warning: docker info storage-root probe failed; using unverified \
+                         {DEFAULT_LINUX_DOCKER_ROOT} statvfs fallback"
+                    );
+                    return statvfs_free_disk_gb(DEFAULT_LINUX_DOCKER_ROOT);
+                }
+            },
+        }
     }
 
     free_disk_gb_with_timeout(image, DOCKER_TIMEOUT)
@@ -4857,6 +4985,18 @@ fn is_macos_host() -> bool {
     cfg!(target_os = "macos")
 }
 
+fn statvfs_free_disk_gb(path: &str) -> Option<u64> {
+    let path = CString::new(path).ok()?;
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is a live NUL-terminated CString and `stats` points to a
+    // valid writable `statvfs` value for the duration of the call.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stats) } != 0 {
+        return None;
+    }
+    let available_bytes = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
+    Some((available_bytes / 1024 / 1024 / 1024) as u64)
+}
+
 fn host_free_disk_gb() -> Option<u64> {
     #[cfg(test)]
     if let Some(free) = *TEST_HOST_FREE_DISK_GB.lock().unwrap() {
@@ -4868,15 +5008,7 @@ fn host_free_disk_gb() -> Option<u64> {
     } else {
         "/"
     };
-    let path = CString::new(path).ok()?;
-    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `path` is a live NUL-terminated CString and `stats` points to a
-    // valid writable `statvfs` value for the duration of the call.
-    if unsafe { libc::statvfs(path.as_ptr(), &mut stats) } != 0 {
-        return None;
-    }
-    let available_bytes = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
-    Some((available_bytes / 1024 / 1024 / 1024) as u64)
+    statvfs_free_disk_gb(path)
 }
 
 /// Start `missing` runners, one per free slot. Tracks which slot numbers have
@@ -5868,6 +6000,9 @@ mod tests {
             *TEST_FREE_DISK_GB.lock().unwrap() = None;
             *TEST_HOST_FREE_DISK_GB.lock().unwrap() = None;
             *TEST_IS_MACOS_HOST.lock().unwrap() = None;
+            *LINUX_DAEMON_STORAGE
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
             *TEST_MANAGED_CONTAINERS.lock().unwrap() = None;
             TEST_MANAGED_CONTAINER_SNAPSHOTS.lock().unwrap().clear();
             *TEST_EXECUTING_RUNNER_COUNTS.lock().unwrap() = None;
@@ -5931,6 +6066,7 @@ mod tests {
     {
         let _env = TestEnv::new(label);
         *TEST_FREE_DISK_GB.lock().unwrap() = None;
+        *TEST_IS_MACOS_HOST.lock().unwrap() = Some(true);
         let temp_dir = env::temp_dir().join(format!(
             "ezgha-df-probe-test-{}-{label}",
             std::process::id()
@@ -6055,6 +6191,205 @@ mod tests {
                 assert_only_probe_container_cleaned_up(log_path);
             },
         );
+    }
+
+    #[test]
+    fn local_linux_docker_endpoint_only_matches_default_or_local_unix_sockets() {
+        assert!(is_local_linux_docker_endpoint(None));
+        assert!(is_local_linux_docker_endpoint(Some("")));
+        assert!(is_local_linux_docker_endpoint(Some("  ")));
+        assert!(is_local_linux_docker_endpoint(Some(
+            "unix:///var/run/docker.sock"
+        )));
+        assert!(is_local_linux_docker_endpoint(Some(
+            "unix:///run/docker.sock"
+        )));
+        assert!(!is_local_linux_docker_endpoint(Some(
+            " unix:///var/run/docker.sock "
+        )));
+        assert!(!is_local_linux_docker_endpoint(Some(
+            "unix:///Users/op/.colima/default/docker.sock"
+        )));
+        assert!(!is_local_linux_docker_endpoint(Some("ssh://jeff-ubuntu")));
+        assert!(!is_local_linux_docker_endpoint(Some("tcp://10.0.0.1:2376")));
+    }
+
+    #[test]
+    fn parse_linux_daemon_storage_classifies_native_and_vm() {
+        assert_eq!(
+            parse_linux_daemon_storage("6.8.0-45-generic\t/var/lib/docker\n", "6.8.0-45-generic\n"),
+            Some(LinuxDaemonStorage::NativeRoot(
+                "/var/lib/docker".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_linux_daemon_storage("6.12.0-colima\t/var/lib/docker\n", "6.8.0-45-generic\n"),
+            Some(LinuxDaemonStorage::InVm)
+        );
+        assert_eq!(
+            parse_linux_daemon_storage("6.8.0-45-generic\t\n", "6.8.0-45-generic\n"),
+            None
+        );
+        assert_eq!(parse_linux_daemon_storage("", "6.8.0-45-generic"), None);
+    }
+
+    #[test]
+    fn free_disk_gb_native_linux_cached_root_skips_docker_cli() {
+        let _env = TestEnv::new("native_linux_cached_root");
+        *TEST_FREE_DISK_GB.lock().unwrap() = None;
+        *TEST_IS_MACOS_HOST.lock().unwrap() = Some(false);
+        let temp_dir =
+            env::temp_dir().join(format!("ezgha-native-statvfs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let root_str = temp_dir.to_string_lossy().into_owned();
+        let log_path = temp_dir.join("docker-calls.log");
+        let script = temp_dir.join("docker");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 99\n",
+                log_path.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+        *LINUX_DAEMON_STORAGE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) =
+            Some(LinuxDaemonStorage::NativeRoot(root_str.clone()));
+
+        let free = free_disk_gb_with_endpoint("ezgha-runner:latest", None);
+        let expected = statvfs_free_disk_gb(&root_str);
+        assert_eq!(free, expected);
+        assert!(free.is_some());
+        assert!(
+            !log_path.exists(),
+            "native Linux statvfs path must not invoke docker CLI"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn free_disk_gb_native_linux_cached_root_statvfs_failure_clears_cache_and_returns_none() {
+        let _env = TestEnv::new("native_linux_cached_root_missing");
+        *TEST_FREE_DISK_GB.lock().unwrap() = None;
+        *TEST_IS_MACOS_HOST.lock().unwrap() = Some(false);
+        let missing_root = format!(
+            "/nonexistent-ezgha-docker-root-{}-missing",
+            std::process::id()
+        );
+        *LINUX_DAEMON_STORAGE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) =
+            Some(LinuxDaemonStorage::NativeRoot(missing_root));
+
+        let free = free_disk_gb_with_endpoint("ezgha-runner:latest", None);
+        assert_eq!(
+            free, None,
+            "failed statvfs on cached NativeRoot must return None instead of falling back to /"
+        );
+        assert!(
+            LINUX_DAEMON_STORAGE
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_none(),
+            "failed statvfs on cached NativeRoot must clear LINUX_DAEMON_STORAGE to re-probe docker info"
+        );
+    }
+
+    #[test]
+    fn free_disk_gb_native_linux_info_failure_falls_back_to_statvfs_without_container() {
+        let _env = TestEnv::new("native_linux_info_failure");
+        *TEST_FREE_DISK_GB.lock().unwrap() = None;
+        *TEST_IS_MACOS_HOST.lock().unwrap() = Some(false);
+        *LINUX_DAEMON_STORAGE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        let temp_dir = env::temp_dir().join(format!(
+            "ezgha-native-statvfs-fallback-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let log_path = temp_dir.join("docker-calls.log");
+        let script = temp_dir.join("docker");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nPATH=/usr/bin:/bin\nif [ \"${{1:-}}\" = \"--host\" ]; then shift 2; fi\nprintf '%s\\n' \"$*\" >> '{}'\nexit 1\n",
+                log_path.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+
+        let free = free_disk_gb_with_endpoint("ezgha-runner:latest", None);
+        assert_eq!(
+            free,
+            statvfs_free_disk_gb(DEFAULT_LINUX_DOCKER_ROOT),
+            "cold-start docker info failure must check only {DEFAULT_LINUX_DOCKER_ROOT} (no silent / fallback)"
+        );
+        let log = std::fs::read_to_string(&log_path).expect("docker info call should be logged");
+        assert!(
+            log.lines().count() == 1 && log.starts_with("info "),
+            "expected only one failed `docker info` probe and zero `docker run` probes, got:\n{log}"
+        );
+        assert!(
+            LINUX_DAEMON_STORAGE
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_none(),
+            "failed `docker info` probe must not be cached"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn free_disk_gb_native_linux_in_vm_still_uses_container_probe() {
+        with_fake_df_probe_docker(
+            "native_linux_in_vm_probe",
+            "printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\noverlay 104857600 41943040 41943040 50%% /\\n'\nexit 0",
+            "exit 0",
+            |log_path| {
+                *TEST_IS_MACOS_HOST.lock().unwrap() = Some(false);
+                *LINUX_DAEMON_STORAGE.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some(LinuxDaemonStorage::InVm);
+                let free = free_disk_gb_with_endpoint("ezgha-runner:latest", None);
+                assert_eq!(free, Some(40));
+                assert_only_probe_container_cleaned_up(log_path);
+            },
+        );
+    }
+
+    #[test]
+    fn container_peak_rss_mb_times_out_instead_of_blocking() {
+        let _env = TestEnv::new("peak_rss_timeout");
+        let temp_dir = env::temp_dir().join(format!(
+            "ezgha-peak-rss-timeout-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let script = temp_dir.join("docker");
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
+
+        let start = Instant::now();
+        let rss = container_peak_rss_mb_with_timeout("ez-runner-c-5", Duration::from_millis(250));
+        assert_eq!(rss, 0);
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "peak RSS probe must abort at timeout, took {:?}",
+            start.elapsed()
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
