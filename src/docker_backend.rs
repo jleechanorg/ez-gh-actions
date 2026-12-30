@@ -4835,7 +4835,9 @@ pub fn free_disk_gb(image: &str) -> Option<u64> {
 }
 
 fn is_local_linux_docker_endpoint(override_host: Option<&str>) -> bool {
-    match override_host.map(str::trim).filter(|s| !s.is_empty()) {
+    // Match `platform::configure_docker_endpoint`: whitespace-only counts as
+    // unset, while non-empty values are passed verbatim to `docker --host`.
+    match override_host.filter(|s| !s.trim().is_empty()) {
         None => true,
         Some("unix:///var/run/docker.sock") | Some("unix:///run/docker.sock") => true,
         Some(_) => false,
@@ -4875,14 +4877,6 @@ fn probe_linux_daemon_storage() -> Option<LinuxDaemonStorage> {
     parse_linux_daemon_storage(&info_line, &host_kernel)
 }
 
-fn native_linux_docker_free_disk_gb(root: Option<&str>) -> Option<u64> {
-    let candidate = root
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_LINUX_DOCKER_ROOT);
-    statvfs_free_disk_gb(candidate).or_else(|| statvfs_free_disk_gb("/"))
-}
-
 fn free_disk_gb_with_endpoint(image: &str, endpoint_override: Option<&str>) -> Option<u64> {
     if !is_macos_host() && is_local_linux_docker_endpoint(endpoint_override) {
         let cached = LINUX_DAEMON_STORAGE
@@ -4891,18 +4885,38 @@ fn free_disk_gb_with_endpoint(image: &str, endpoint_override: Option<&str>) -> O
             .clone();
         match cached {
             Some(LinuxDaemonStorage::NativeRoot(root)) => {
-                return native_linux_docker_free_disk_gb(Some(&root));
+                let free = statvfs_free_disk_gb(&root);
+                if free.is_none() {
+                    // Never fall back to `/`: clear the cached root so the next
+                    // cycle re-probes `docker info`, and fail closed this tick.
+                    *LINUX_DAEMON_STORAGE
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = None;
+                    eprintln!(
+                        "warning: statvfs failed for cached docker data-root {root}; \
+                         clearing cache to re-probe docker info next cycle"
+                    );
+                }
+                return free;
             }
             Some(LinuxDaemonStorage::InVm) => {
                 return free_disk_gb_with_timeout(image, DOCKER_TIMEOUT);
             }
             None => match probe_linux_daemon_storage() {
                 Some(LinuxDaemonStorage::NativeRoot(root)) => {
-                    *LINUX_DAEMON_STORAGE
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner()) =
-                        Some(LinuxDaemonStorage::NativeRoot(root.clone()));
-                    return native_linux_docker_free_disk_gb(Some(&root));
+                    let free = statvfs_free_disk_gb(&root);
+                    if free.is_some() {
+                        *LINUX_DAEMON_STORAGE
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner()) =
+                            Some(LinuxDaemonStorage::NativeRoot(root));
+                    } else {
+                        eprintln!(
+                            "warning: statvfs failed for probed docker data-root {root}; \
+                             not caching"
+                        );
+                    }
+                    return free;
                 }
                 Some(LinuxDaemonStorage::InVm) => {
                     *LINUX_DAEMON_STORAGE
@@ -4911,10 +4925,15 @@ fn free_disk_gb_with_endpoint(image: &str, endpoint_override: Option<&str>) -> O
                     return free_disk_gb_with_timeout(image, DOCKER_TIMEOUT);
                 }
                 None => {
-                    // Do not cache transient probe failures; measure the local
-                    // Docker mount directly so a slow/wedged daemon or broken
-                    // containerd snapshot metadata cannot pause the runner pool.
-                    return native_linux_docker_free_disk_gb(None);
+                    // Do not cache transient probe failures and do not fall back
+                    // silently to `/`: try the default local Docker data-root
+                    // with an explicit warning so a wedged daemon cannot pause
+                    // a standard host while a missing data-root fails closed.
+                    eprintln!(
+                        "warning: docker info storage-root probe failed; using unverified \
+                         {DEFAULT_LINUX_DOCKER_ROOT} statvfs fallback"
+                    );
+                    return statvfs_free_disk_gb(DEFAULT_LINUX_DOCKER_ROOT);
                 }
             },
         }
@@ -6186,6 +6205,9 @@ mod tests {
             "unix:///run/docker.sock"
         )));
         assert!(!is_local_linux_docker_endpoint(Some(
+            " unix:///var/run/docker.sock "
+        )));
+        assert!(!is_local_linux_docker_endpoint(Some(
             "unix:///Users/op/.colima/default/docker.sock"
         )));
         assert!(!is_local_linux_docker_endpoint(Some("ssh://jeff-ubuntu")));
@@ -6251,6 +6273,34 @@ mod tests {
     }
 
     #[test]
+    fn free_disk_gb_native_linux_cached_root_statvfs_failure_clears_cache_and_returns_none() {
+        let _env = TestEnv::new("native_linux_cached_root_missing");
+        *TEST_FREE_DISK_GB.lock().unwrap() = None;
+        *TEST_IS_MACOS_HOST.lock().unwrap() = Some(false);
+        let missing_root = format!(
+            "/nonexistent-ezgha-docker-root-{}-missing",
+            std::process::id()
+        );
+        *LINUX_DAEMON_STORAGE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) =
+            Some(LinuxDaemonStorage::NativeRoot(missing_root));
+
+        let free = free_disk_gb_with_endpoint("ezgha-runner:latest", None);
+        assert_eq!(
+            free, None,
+            "failed statvfs on cached NativeRoot must return None instead of falling back to /"
+        );
+        assert!(
+            LINUX_DAEMON_STORAGE
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_none(),
+            "failed statvfs on cached NativeRoot must clear LINUX_DAEMON_STORAGE to re-probe docker info"
+        );
+    }
+
+    #[test]
     fn free_disk_gb_native_linux_info_failure_falls_back_to_statvfs_without_container() {
         let _env = TestEnv::new("native_linux_info_failure");
         *TEST_FREE_DISK_GB.lock().unwrap() = None;
@@ -6278,8 +6328,11 @@ mod tests {
         *TEST_DOCKER_BIN.lock().unwrap() = Some(script.to_string_lossy().into_owned());
 
         let free = free_disk_gb_with_endpoint("ezgha-runner:latest", None);
-        assert_eq!(free, native_linux_docker_free_disk_gb(None));
-        assert!(free.is_some());
+        assert_eq!(
+            free,
+            statvfs_free_disk_gb(DEFAULT_LINUX_DOCKER_ROOT),
+            "cold-start docker info failure must check only {DEFAULT_LINUX_DOCKER_ROOT} (no silent / fallback)"
+        );
         let log = std::fs::read_to_string(&log_path).expect("docker info call should be logged");
         assert!(
             log.lines().count() == 1 && log.starts_with("info "),
