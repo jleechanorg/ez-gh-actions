@@ -564,6 +564,7 @@ if [ "$(uname -s)" = "Linux" ]; then
       "${HOST_POLICY_DIR}/systemd/user/session.slice.d" \
       "${HOST_POLICY_DIR}/systemd/lima-vm@colima.service.d"
     install -m 0755 "${SCRIPT_DIR}/scripts/host/apply-host-containment-release1.sh" "${HOST_CONTROL_DIR}/apply-host-containment-release1.sh"
+    install -m 0755 "${SCRIPT_DIR}/scripts/host/agents-slice-budget.sh" "${HOST_CONTROL_DIR}/agents-slice-budget.sh"
     install -m 0755 "${SCRIPT_DIR}/scripts/host/assert-host-containment-release1.sh" "${HOST_CONTROL_DIR}/assert-host-containment-release1.sh"
     install -m 0755 "${SCRIPT_DIR}/scripts/host/qemu-ceiling-guard.sh" "${HOST_CONTROL_DIR}/qemu-ceiling-guard.sh"
     install -m 0755 "${SCRIPT_DIR}/scripts/host/lima-guest-memory-check.sh" "${HOST_CONTROL_DIR}/lima-guest-memory-check.sh"
@@ -584,9 +585,13 @@ if [ "$(uname -s)" = "Linux" ]; then
       install -m 0644 "${SCRIPT_DIR}/systemd/${policy}" "${HOST_POLICY_DIR}/systemd/${policy}"
     done
     if sudo -n true >/dev/null 2>&1; then
-      sudo -n "${HOST_CONTROL_DIR}/apply-host-containment-release1.sh" --system-phase --runner-count "${RUNNER_COUNT}"
+      sudo -n env "AGENTS_SLICE_MEMORY_HIGH_GIB=${AGENTS_SLICE_MEMORY_HIGH_GIB:-}" \
+        "AGENTS_SLICE_MEMORY_MAX_GIB=${AGENTS_SLICE_MEMORY_MAX_GIB:-}" \
+        "${HOST_CONTROL_DIR}/apply-host-containment-release1.sh" --system-phase --runner-count "${RUNNER_COUNT}"
     elif command -v pkexec >/dev/null 2>&1; then
-      pkexec "${HOST_CONTROL_DIR}/apply-host-containment-release1.sh" --system-phase --runner-count "${RUNNER_COUNT}"
+      pkexec env "AGENTS_SLICE_MEMORY_HIGH_GIB=${AGENTS_SLICE_MEMORY_HIGH_GIB:-}" \
+        "AGENTS_SLICE_MEMORY_MAX_GIB=${AGENTS_SLICE_MEMORY_MAX_GIB:-}" \
+        "${HOST_CONTROL_DIR}/apply-host-containment-release1.sh" --system-phase --runner-count "${RUNNER_COUNT}"
     else
       bad "host containment root phase requires sudo or pkexec"
       exit 1
@@ -993,7 +998,7 @@ FSTRIM_EOF
 
     # Host-wide reliability controls. Keep executable paths stable and render
     # all templates from tracked source; no live service or VM is restarted.
-    for script in agent-scoped-launch.sh assert-host-containment-release1.sh apply-host-containment-release1.sh qemu-ceiling-guard.sh lima-guest-memory-check.sh; do
+    for script in agent-scoped-launch.sh agents-slice-budget.sh assert-host-containment-release1.sh apply-host-containment-release1.sh qemu-ceiling-guard.sh lima-guest-memory-check.sh; do
       source_script="${SCRIPT_DIR}/scripts/host/${script}"
       [ -f "${source_script}" ] || { bad "missing host control script: ${source_script}"; exit 1; }
       install -m 0755 "${source_script}" "${SCRIPTS_DIR}/${script}"
@@ -1003,13 +1008,17 @@ FSTRIM_EOF
       bad "refusing to install QEMU ceiling: live usage exceeds threshold or cgroup is unreadable"
       exit 1
     }
-    "${SCRIPTS_DIR}/qemu-ceiling-guard.sh" --unit agents.slice --threshold 12348030976 || {
-      bad "refusing to lower agents.slice MemoryMax: live usage exceeds 11776M or cgroup is unreadable"
+    source "${SCRIPT_DIR}/scripts/host/agents-slice-budget.sh"
+    install_mem_total_kib="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || true)"
+    agents_slice_budget_init "$install_mem_total_kib" || { bad "invalid or host-incompatible agents.slice budget"; exit 1; }
+    "${SCRIPTS_DIR}/qemu-ceiling-guard.sh" --unit agents.slice --threshold "$AGENTS_MEMORY_MAX_BYTES" || {
+      bad "refusing to lower agents.slice MemoryMax: live usage exceeds ${AGENTS_MEMORY_MAX_SYSTEMD} or cgroup is unreadable"
       exit 1
     }
     for unit in app-lima-vm.slice agents.slice automation.slice; do
       install -m 0644 "${UNIT_DIR}/${unit}" "${USER_UNIT_DIR}/${unit}"
     done
+    render_agents_slice "${USER_UNIT_DIR}/agents.slice"
     # Host-docker mode also requires the 8GiB guest contract before the 10G
     # QEMU ceiling is installed; the early containment phase enforced it too.
     if [ "${HOST_DOCKER_MODE}" -eq 1 ]; then
@@ -1117,7 +1126,7 @@ EOF
     # Reapply the tracked budgets after copying the unit files. A prior
     # systemctl --user set-property writes user.control drop-ins that survive
     # unit replacement, so the tracked values must win during every install.
-    AGENTS_SLICE_PROPS=(MemoryHigh=10G MemoryMax=11776M MemorySwapMax=2G TasksMax=8192)
+    AGENTS_SLICE_PROPS=("MemoryHigh=${AGENTS_MEMORY_HIGH_SYSTEMD}" "MemoryMax=${AGENTS_MEMORY_MAX_SYSTEMD}" MemorySwapMax=2G TasksMax=8192)
     AUTOMATION_SLICE_PROPS=(MemoryHigh=4608M MemoryMax=5G MemorySwapMax=1G TasksMax=4096)
     if ! systemctl --user set-property agents.slice "${AGENTS_SLICE_PROPS[@]}"; then
       bad "could not apply selected agents.slice budget"

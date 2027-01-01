@@ -35,7 +35,6 @@ case "$RUNNER_COUNT" in
   *) fail "runner count must be 10, 14, or 20 (got $RUNNER_COUNT)" ;;
 esac
 ACTIONS_MEMORY_HIGH_BYTES=27917287424
-AGENTS_MEMORY_MAX_BYTES=12348030976 # 11776M
 
 if [ -d "${SCRIPT_DIR}/../../systemd/host" ]; then
   POLICY_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -100,6 +99,8 @@ user_cgroup_dir() {
 # Every gate precedes writes or systemd state changes.
 mem_total_kib="$(awk '/^MemTotal:/ {print $2}' "${ROOT}/proc/meminfo" 2>/dev/null || true)"
 [[ "$mem_total_kib" =~ ^[0-9]+$ ]] || fail "could not determine MemTotal"
+source "${SCRIPT_DIR}/agents-slice-budget.sh"
+agents_slice_budget_init "$mem_total_kib" || fail "invalid or host-incompatible agents.slice budget"
 
 parse_mem_kib() {
   local val="$1"
@@ -125,6 +126,9 @@ extract_unit_max_kib() {
 actions_max_kib="$(extract_unit_max_kib "${POLICY_ROOT}/systemd/host/actions.slice")"
 qemu_max_kib="$(extract_unit_max_kib "${POLICY_ROOT}/systemd/lima-vm@colima.service.d/99-memory-ceiling.conf")"
 agents_max_kib="$(extract_unit_max_kib "${POLICY_ROOT}/systemd/agents.slice")"
+if [ -n "${AGENTS_SLICE_MEMORY_MAX_GIB:-}" ]; then
+  agents_max_kib=$(( AGENTS_MEMORY_MAX_BYTES / 1024 ))
+fi
 auto_max_kib="$(extract_unit_max_kib "${POLICY_ROOT}/systemd/automation.slice")"
 
 hard_limits_sum_kib=$(( actions_max_kib + qemu_max_kib + agents_max_kib + auto_max_kib ))
@@ -173,7 +177,7 @@ guard_unit_memory() {
   fi
 }
 
-guard_unit_memory agents.slice 10737418240 "agents.slice memory.current"
+guard_unit_memory agents.slice "$AGENTS_MEMORY_HIGH_BYTES" "agents.slice memory.current"
 guard_unit_memory automation.slice 4831838208 "automation.slice memory.current"
 guard_unit_memory app-lima-vm.slice 9663676416 "app-lima-vm.slice memory.current"
 guard_unit_memory lima-vm@colima.service 9663676416 "lima-vm@colima.service memory.current"
@@ -189,7 +193,7 @@ fi
 agents_dir="$(user_cgroup_dir agents.slice || true)"
 automation_dir="$(user_cgroup_dir automation.slice || true)"
 # User-slice MemoryHigh values are 10G for agents and 4608M for automation.
-[ -z "$agents_dir" ] || check_non_reclaimable "$agents_dir" 10737418240 agents.slice
+[ -z "$agents_dir" ] || check_non_reclaimable "$agents_dir" "$AGENTS_MEMORY_HIGH_BYTES" agents.slice
 [ -z "$automation_dir" ] || check_non_reclaimable "$automation_dir" 4831838208 automation.slice
 # The user phase leads into install.sh lowering the colima QEMU ceiling to the
 # host-docker 9G/10G; refuse while the Lima guest is configured or running
@@ -269,6 +273,7 @@ if [ "$SYSTEM_PHASE" -eq 0 ] || [ "$ROOT" != "/" ]; then
   install_file "${POLICY_ROOT}/systemd/user/app.slice.d/99-ezgha-containment.conf" "${USER_UNIT_DIR}/app.slice.d/99-ezgha-containment.conf"
   install_file "${POLICY_ROOT}/systemd/user/session.slice.d/99-ezgha-containment.conf" "${USER_UNIT_DIR}/session.slice.d/99-ezgha-containment.conf"
   install_file "${POLICY_ROOT}/systemd/agents.slice" "${USER_UNIT_DIR}/agents.slice"
+  render_agents_slice "${USER_UNIT_DIR}/agents.slice"
   install_file "${POLICY_ROOT}/systemd/automation.slice" "${USER_UNIT_DIR}/automation.slice"
   sed "s|@SCRIPTS_DIR@|${SCRIPT_DIR}|g" "${POLICY_ROOT}/systemd/lima-vm-cpu-ceiling.service" > "${USER_UNIT_DIR}/lima-vm-cpu-ceiling.service"
   install_file "${POLICY_ROOT}/systemd/app-lima-vm.slice" "${USER_UNIT_DIR}/app-lima-vm.slice"
@@ -279,7 +284,7 @@ if [ "$SYSTEM_PHASE" -eq 0 ] || [ "$ROOT" != "/" ]; then
   if [ "$ROOT" = "/" ] || [ "${CONTAINMENT_LIVE_SYSTEMD:-0}" = 1 ]; then
     systemctl --user daemon-reload
     systemctl --user start agents.slice automation.slice
-    systemctl --user set-property agents.slice MemoryHigh=10G MemoryMax=11776M MemorySwapMax=2G TasksMax=8192
+    systemctl --user set-property agents.slice "MemoryHigh=${AGENTS_MEMORY_HIGH_SYSTEMD}" "MemoryMax=${AGENTS_MEMORY_MAX_SYSTEMD}" MemorySwapMax=2G TasksMax=8192
     systemctl --user set-property automation.slice MemoryHigh=4608M MemoryMax=5G MemorySwapMax=1G TasksMax=4096
     "${SCRIPT_DIR}/qemu-ceiling-guard.sh" --root "$ROOT" --apply
   fi

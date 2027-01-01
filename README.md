@@ -107,6 +107,14 @@ and a 20-CPU aggregate quota. The VM, agent, and automation slices have separate
 12-GiB, and 5-GiB hard limits. Broad desktop/user slices are removed from direct OOMD
 pressure targeting; individual workload limits remain enforced by the kernel.
 
+The interactive-agent limit defaults to the measured 10-GiB MemoryHigh and
+11.5-GiB MemoryMax profile. To select another profile, set both
+`AGENTS_SLICE_MEMORY_HIGH_GIB` and `AGENTS_SLICE_MEMORY_MAX_GIB` to positive
+whole-GiB values, for example `24` and `28`, when running `install.sh` or the
+Release 1 apply/assert scripts. The selected profile is rejected unless the
+host still fits all four hard caps plus the existing reserve. The default
+remains unchanged when both variables are unset.
+
 Activation checks current workload usage before lowering limits, and does not
 restart the desktop or Docker. Conflicting local unlimited overrides must be
 resolved before activation can pass. The daemon checks effective containment
