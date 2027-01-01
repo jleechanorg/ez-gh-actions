@@ -66,13 +66,17 @@ lock. Tracked by bead jleechan-9p0g.
   `bash launchd/install-launchagents.sh install org.jleechanorg.ezgha-runner-dashboard`;
   do not hand-load a candidate or partial plist.
 - **Stale dashboard output:** inspect
-  `~/.local/state/ezgha/runner-dashboard.stderr.log` and fix the reported probe,
-  auth, or push failure. For transient failures, launchd retries automatically
-  every 600 seconds; run `~/.local/libexec/ezgha/publish_runner_dashboard.sh --publish`
-  only when an immediate post-fix check is needed.
+  `~/.local/state/ezgha/runner-dashboard.stderr.log` and fix the reported probe
+  or output-directory error. `--publish` writes atomically to the non-git sink
+  `~/.local/state/ezgha/runner-dashboard` (override with
+  `EZGHA_DASHBOARD_OUTPUT_DIR`) instead of committing to `gh-pages`. For
+  transient failures, launchd retries automatically every 600 seconds; run
+  `~/.local/libexec/ezgha/publish_runner_dashboard.sh --publish` only when an
+  immediate post-fix check is needed.
 - **Ownership-marker refusal:** keep the failure closed. Manually inspect who
-  owns the configured Pages branch and resolve that ownership before retrying;
-  never auto-create the marker, delete existing content, or overwrite the branch.
+  owns the configured output directory and resolve that ownership before
+  retrying; never auto-create the marker, delete existing content, or overwrite
+  an unowned directory.
 
 ### Runner cache warmer & read-only mirror/wheelhouse/npm cache recovery
 - **Low-disk `reap_only` pruning:** when free disk drops below
